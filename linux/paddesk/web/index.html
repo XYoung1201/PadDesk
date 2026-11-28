@@ -49,6 +49,11 @@
       <div class="toolbar">
         <button id="locateBtn">按键定位</button>
         <button id="resetBtn" class="ghost">恢复默认</button>
+        <span class="muted dpad-label">十字键</span>
+        <div class="seg" id="dpadSeg" title="左侧十字键的用途：步进移动鼠标，或发送上下左右方向键（可逐个改映射）">
+          <button data-mode="mouse" class="on">鼠标控制</button>
+          <button data-mode="direction">方向控制</button>
+        </div>
         <span id="padCount" class="muted"></span>
       </div>
       <div class="editor" id="editor-pad"></div>

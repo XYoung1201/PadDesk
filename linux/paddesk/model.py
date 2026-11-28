@@ -11,6 +11,10 @@ TARGETS = ["none", "mouse_left", "mouse_right", "mouse_middle", "keyboard", "med
            "up", "down", "left", "right"]
 STEP_TARGETS = {"up", "down", "left", "right"}
 KINDS = ["key", "axis", "remote"]
+DPAD_MODES = ("mouse", "direction")
+# Keyboard keys the d-pad sends in "direction" mode until the user maps them to something else.
+ARROW_KEYS = {"up": 103, "down": 108, "left": 105, "right": 106}
+OUTPUT_FIELDS = ("target", "keys", "locked", "steps", "sequence_text", "sequence_mode", "cec_action")
 REMOTE_PROFILE_ID = "remotes"
 
 
@@ -135,6 +139,50 @@ class Mapping:
                    d.get("target", "none") or "none", d.get("keys") or [], bool(d.get("locked")),
                    d.get("steps") or [], d.get("sequence_text", "") or "", d.get("sequence_mode", "hog") or "hog",
                    d.get("cec_action", "") or "")
+
+
+def dpad_direction(source):
+    """"up" / "down" / "left" / "right" when the source is a d-pad direction (buttons or hat axes), else None."""
+    if source.kind == "key":
+        return {keys.BTN["DPAD_UP"]: "up", keys.BTN["DPAD_DOWN"]: "down",
+                keys.BTN["DPAD_LEFT"]: "left", keys.BTN["DPAD_RIGHT"]: "right"}.get(source.code)
+    if source.kind == "axis":
+        return {(keys.ABS["HAT0Y"], -1): "up", (keys.ABS["HAT0Y"], 1): "down",
+                (keys.ABS["HAT0X"], -1): "left", (keys.ABS["HAT0X"], 1): "right"}.get((source.code, source.direction))
+    return None
+
+
+def default_dpad_output(direction, mode):
+    if mode == "direction":
+        return {"target": "keyboard", "keys": [ARROW_KEYS[direction]], "locked": False, "steps": [],
+                "sequence_text": "", "sequence_mode": "hog", "cec_action": ""}
+    return {"target": direction, "keys": [], "locked": True, "steps": [],
+            "sequence_text": "", "sequence_mode": "hog", "cec_action": ""}
+
+
+def output_of(m):
+    return {"target": m.target, "keys": list(m.keys), "locked": m.locked, "steps": [list(x) for x in m.steps],
+            "sequence_text": m.sequence_text, "sequence_mode": m.sequence_mode, "cec_action": m.cec_action}
+
+
+def _output_ok(o):
+    t = o.get("target") if isinstance(o, dict) else None
+    if t not in TARGETS or not isinstance(o.get("keys", []), list) or not isinstance(o.get("steps", []), list):
+        return False
+    m = Mapping(Source(), target=t, codes=o.get("keys") or [], locked=bool(o.get("locked")), steps=o.get("steps") or [],
+                sequence_text=str(o.get("sequence_text") or ""), sequence_mode=o.get("sequence_mode") or "hog",
+                cec_action=str(o.get("cec_action") or ""))
+    return not ((t == "keyboard" and not m.keys) or any(not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= 255 for k in m.keys)
+                or (t == "media" and (len(m.keys) != 1 or not keys.is_media(m.keys[0])))
+                or (t == "sequence" and not valid_steps(m.steps)) or (t == "cec" and m.cec_action not in CEC_ACTIONS)
+                or (m.locked and t not in STEP_TARGETS) or m.sequence_mode not in ("hog", "keys"))
+
+
+def _apply_output(m, o):
+    m.target, m.keys, m.locked = o["target"], list(o.get("keys") or []), bool(o.get("locked"))
+    m.steps = [list(x) for x in (o.get("steps") or [])]
+    m.sequence_text, m.sequence_mode = o.get("sequence_text") or "", o.get("sequence_mode") or "hog"
+    m.cec_action = o.get("cec_action") or ""
 
 
 # ---- key sequences --------------------------------------------------------------------------
@@ -276,7 +324,28 @@ class Profile:
         self.stick_enabled = True
         self.stick_x, self.stick_y = keys.ABS["X"], keys.ABS["Y"]
         self.sign_x = self.sign_y = 1
+        self.dpad_mode = "mouse"
+        self.dpad_other = {}  # source id -> output the d-pad direction had in the other mode
         self.mappings = []
+
+    def set_dpad_mode(self, mode):
+        """Switch the d-pad between moving the mouse and sending direction keys. Each direction's output in
+        the mode being left is kept, so switching back restores what the user had set there."""
+        if mode not in DPAD_MODES:
+            raise InvalidProfile("十字键模式无效。")
+        if mode == self.dpad_mode:
+            return
+        other = {}
+        for m in self.mappings:
+            d = dpad_direction(m.input)
+            if d is None:
+                continue
+            saved = self.dpad_other.get(m.input.id)
+            other[m.input.id] = output_of(m)
+            _apply_output(m, saved if _output_ok(saved) else default_dpad_output(d, mode))
+            m.confirmed = True
+        self.dpad_other = other
+        self.dpad_mode = mode
 
     def validate(self):
         if self.version != 3 or not self.device_id or not isinstance(self.mappings, list):
@@ -289,6 +358,8 @@ class Profile:
             raise InvalidProfile("摇杆设置无效。")
         if self.visual_layout not in ("xbox", "nintendo"):
             raise InvalidProfile("布局无效。")
+        if self.dpad_mode not in DPAD_MODES or not isinstance(self.dpad_other, dict):
+            raise InvalidProfile("十字键模式无效。")
         ids = set()
         for m in self.mappings:
             s = m.input
@@ -311,7 +382,7 @@ class Profile:
         d = {"version": self.version, "device_id": self.device_id, "device_name": self.device_name,
              "visual_layout": self.visual_layout, "repeat_enabled": self.repeat_enabled,
              "stick_enabled": self.stick_enabled, "stick_x": self.stick_x, "stick_y": self.stick_y,
-             "sign_x": self.sign_x, "sign_y": self.sign_y}
+             "sign_x": self.sign_x, "sign_y": self.sign_y, "dpad_mode": self.dpad_mode, "dpad_other": self.dpad_other}
         for k in self.FIELDS:
             d[k] = getattr(self, k)
         d["mappings"] = [m.to_json() for m in self.mappings]
@@ -331,6 +402,9 @@ class Profile:
         for k in ("stick_x", "stick_y", "sign_x", "sign_y"):
             if k in d:
                 setattr(p, k, int(d[k]))
+        p.dpad_mode = d.get("dpad_mode", "mouse") or "mouse"
+        other = d.get("dpad_other")
+        p.dpad_other = {k: v for k, v in other.items() if isinstance(k, str) and _output_ok(v)} if isinstance(other, dict) else {}
         p.mappings = [Mapping.from_json(m) for m in d.get("mappings") or []]
         for m in p.mappings:  # rename the ambiguous "右摇杆 Y +" style defaults of earlier versions
             if m.input.kind == "axis" and m.name and m.name == keys.legacy_axis_name(m.input.code, m.input.direction):

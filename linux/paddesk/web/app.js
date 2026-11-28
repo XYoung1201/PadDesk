@@ -203,7 +203,14 @@ function renderEditor(scope) {
   const quick = h("button", { class: "ghost", title: "5 秒内按下键盘按键或鼠标按键，自动设为这个键的输出（也可双击列表中的键）",
     onclick: () => quickMap(scope, m.id) }, "快速映射");
   box.append(h("div", { class: "title" }, h("b", {}, physical(m)), h("span", {}, m.caption)),
-    h("div", { class: "row" }, name, target), extra, h("div", { class: "row" }, h("span", { class: "muted" }, m.locked ? "方向键默认用于步进移动，也可以改成其他输出。" : ""), quick, apply));
+    h("div", { class: "row" }, name, target), extra, h("div", { class: "row" }, h("span", { class: "muted" }, dpadHint(p, m)), quick, apply));
+}
+
+const DPAD_IDS = new Set(["key:544", "key:545", "key:546", "key:547", "axis:16:+", "axis:16:-", "axis:17:+", "axis:17:-"]);
+function dpadHint(p, m) {
+  if (!DPAD_IDS.has(m.id)) return "";
+  return p.dpad_mode === "direction" ? "十字键处于方向控制模式：默认输出方向键，可改成其他按键。"
+    : "十字键处于鼠标控制模式：默认步进移动鼠标，也可以改成其他输出。";
 }
 
 function applyEdit(scope, id, name, target, f) {
@@ -358,6 +365,8 @@ function buildPad() {
 function renderPad() {
   const p = S.prof.pad, layout = p ? p.visual_layout : "xbox";
   for (const b of document.querySelectorAll("#layoutSeg button")) b.classList.toggle("on", b.dataset.layout === layout);
+  const mode = p ? p.dpad_mode || "mouse" : "mouse";
+  for (const b of document.querySelectorAll("#dpadSeg button")) { b.classList.toggle("on", b.dataset.mode === mode); b.disabled = !p; }
   const ids = new Set(p ? p.mappings.map(m => m.id) : []);
   for (const { c, el, text } of S.els) {
     if (c.face && text) text.textContent = FACE[layout][c.face];
@@ -502,6 +511,11 @@ async function init() {
   };
   for (const b of document.querySelectorAll("#layoutSeg button")) b.onclick = () => {
     if (S.prof.pad) saveProfile("pad", p => { p.visual_layout = b.dataset.layout; }, "布局已切换");
+  };
+  for (const b of document.querySelectorAll("#dpadSeg button")) b.onclick = () => {
+    const p = S.prof.pad; if (!p || (p.dpad_mode || "mouse") === b.dataset.mode) return;
+    saveProfile("pad", q => { q.dpad_mode = b.dataset.mode; },
+      b.dataset.mode === "direction" ? "十字键已切换为方向控制（默认上下左右方向键）" : "十字键已切换为鼠标控制");
   };
   const f = $("#motionForm");
   for (const r of f.querySelectorAll("input[type=range]")) r.oninput = () => { r.nextElementSibling.textContent = r.value; };

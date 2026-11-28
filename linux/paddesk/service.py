@@ -393,6 +393,10 @@ class Service:
                 raise ValueError("配置已在别处更新，请刷新后再改。")
             p = Profile.from_json(data)
             p.device_id, p.device_name = cur.device_id, cur.device_name
+            mode = p.dpad_mode
+            if mode != cur.dpad_mode:  # switching the d-pad mode: swap each direction's output server-side
+                p.dpad_mode, p.dpad_other = cur.dpad_mode, cur.dpad_other
+                p.set_dpad_mode(mode)
             for m in p.mappings:
                 if m.target == "sequence":
                     try:
