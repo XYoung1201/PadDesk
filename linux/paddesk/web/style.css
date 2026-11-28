@@ -56,6 +56,7 @@ main { flex: 1; display: grid; grid-template-columns: minmax(320px, 1fr) minmax(
 .tab { padding: 14px; display: flex; flex-direction: column; gap: 12px; min-height: 0; flex: 1; overflow: auto; }
 .toolbar { flex: none; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .toolbar .muted { margin-left: auto; font-size: 12px; }
+.toolbar .muted.dpad-label { margin-left: 4px; }
 .editor { flex: none; background: var(--ink); border: 1px solid var(--ink3); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
 .editor .title { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .editor .title b { font-size: 15px; }

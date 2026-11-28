@@ -102,6 +102,44 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.out.log[-2:], [("K:30", True), ("K:30", False)])
         self.assertTrue(os.path.exists(self.svc.store.profile_path("pad1")))
 
+    def test_dpad_direction_mode(self):
+        def switch(mode):
+            d = self.svc.get_profile("pad")
+            d["profile"]["dpad_mode"] = mode
+            return self.svc.save_profile("pad", d["profile"], d["rev"])["profile"]
+
+        def dpad(prof, code):
+            return [m for m in prof["mappings"] if m["input"]["code"] == code][0]
+
+        self.assertEqual(self.svc.get_profile("pad")["profile"]["dpad_mode"], "mouse")
+        prof = switch("direction")
+        self.assertEqual((dpad(prof, 0x220)["target"], dpad(prof, 0x220)["keys"], dpad(prof, 0x220)["locked"]), ("keyboard", [103], False))
+        self.assertEqual(dpad(prof, 0x221)["keys"], [108])
+        self.assertEqual(dpad(prof, A)["target"], "none")
+        self.tick()
+        press(self.svc, self.pad, 0x220)
+        self.tick()
+        press(self.svc, self.pad, 0x220, False)
+        self.tick()
+        self.assertIn(("K:103", True), self.out.log)
+        self.assertEqual(self.out.log[-1], ("K:103", False))
+        # remap "down" in direction mode, go back to mouse, then return: the custom key is restored
+        self.set_pad_output(0x221, "keyboard", [17])
+        prof = switch("mouse")
+        self.assertEqual((dpad(prof, 0x220)["target"], dpad(prof, 0x220)["locked"]), ("up", True))
+        self.assertEqual(dpad(prof, 0x221)["target"], "down")
+        prof = switch("direction")
+        self.assertEqual(dpad(prof, 0x221)["keys"], [17])
+        self.assertEqual(dpad(prof, 0x220)["keys"], [103])
+        # survives a restart (profile reloaded from disk)
+        svc2 = Service(Store(self.dir.name), FakeManager(self.pad), RecordingOutput(), self.clock)
+        prof = svc2.get_profile("pad")["profile"]
+        self.assertEqual((prof["dpad_mode"], dpad(prof, 0x221)["keys"]), ("direction", [17]))
+        with self.assertRaises(ValueError):
+            d = self.svc.get_profile("pad")
+            d["profile"]["dpad_mode"] = "bogus"
+            self.svc.save_profile("pad", d["profile"], d["rev"])
+
     def test_pause_hotkey_and_release(self):
         self.set_pad_output(A, "mouse_left")
         self.tick()
