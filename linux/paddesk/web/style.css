@@ -90,6 +90,8 @@ main { flex: 1; display: grid; grid-template-columns: minmax(320px, 1fr) minmax(
 .form .hint { color: var(--muted); font-size: 12px; }
 .form output { color: var(--muted); font-size: 12px; }
 .form p { margin: 0; }
+.urls { display: flex; flex-direction: column; gap: 4px; }
+.urls a { color: var(--gold); font-family: ui-monospace, monospace; word-break: break-all; }
 .devrow { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--ink3); gap: 10px; }
 .devrow small { color: var(--muted); display: block; }
 footer { padding: 8px 20px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--ink3); min-height: 34px; }

@@ -505,7 +505,11 @@ class Service:
     def get_settings(self):
         with self.lock:
             return {"hog_config": self.settings.get("hog_config", ""), "grab": dict(self.settings.get("grab", {})),
-                    "cec_device": self.cec.device}
+                    "cec_device": self.cec.device, "lan_access": self.lan_access()}
+
+    def lan_access(self):
+        """Whether other machines on the home network may open the configuration UI (default on)."""
+        return self.settings.get("lan_access", True) is not False
 
     def update_settings(self, data):
         with self.lock:
@@ -519,6 +523,8 @@ class Service:
                     raise ValueError("CEC 设备应为 /dev/cec0、/dev/cec1 这样的路径。")
                 self.cec.set_device(dev)
                 self.settings["cec_device"] = dev
+            if "lan_access" in data:
+                self.settings["lan_access"] = bool(data["lan_access"])
             if "grab" in data and isinstance(data["grab"], dict):
                 self.settings["grab"] = {str(k): True for k, v in data["grab"].items() if v}
             self.store.save_settings(self.settings)

@@ -5,7 +5,8 @@
 程序分成两部分：
 
 - **后台服务** `paddesk.service`：systemd 系统服务，开机自动启动，不需要登录桌面。它通过 evdev 读取手柄和按键外设，再通过 uinput 创建虚拟键盘和鼠标输出。Wayland（Raspberry Pi OS Bookworm 默认）、X11 和纯命令行都能用。
-- **前台配置界面**：在应用菜单中打开“PadDesk 手柄控制台”，或终端执行 `paddesk`。界面是只监听本机（127.0.0.1:7381）的网页，用 Chromium 以独立窗口打开。**关闭窗口后映射照常运行**，再次打开即可继续修改。
+- **前台配置界面**：在应用菜单中打开“PadDesk 手柄控制台”，或终端执行 `paddesk`。界面是端口 7381 上的网页，用 Chromium 以独立窗口打开。**关闭窗口后映射照常运行**，再次打开即可继续修改。
+- **局域网配置页**：同一路由器下的手机或电脑直接用浏览器打开 `http://<树莓派IP>:7381/`（例如 `http://10.0.0.16:7381/`，或 `http://<主机名>.local:7381/`），功能与本机窗口完全相同。`paddesk status` 和“设置 → 局域网访问”会列出可用地址；该开关只能在树莓派本机关闭。
 
 适用于 Raspberry Pi 5（64 位 Raspberry Pi OS Bookworm / Trixie），其他运行 systemd 的 Debian 系 Linux（含树莓派 4、x86 PC）同样可用。只需要 `python3` 和 `python3-evdev`，安装脚本会自动安装。
 
@@ -74,14 +75,14 @@ journalctl -u paddesk -f    # 服务日志
 
 ## 安全
 
-配置接口只监听 `127.0.0.1`，只接受本机地址的 Host，并且所有修改请求都必须带自定义请求头，浏览器中的其他网页无法调用它。服务以无登录权限的 `paddesk` 系统用户运行，只额外拥有 `input` 组权限（读取输入设备、创建虚拟键鼠），并启用了 systemd 的文件系统保护。注意：同一台树莓派上登录的任何本地用户都能打开配置界面。
+配置接口监听 `0.0.0.0:7381`。本机始终可以访问；其他设备只有在“局域网访问”开启（默认开启）且来自私有网段（10.x、172.16–31.x、192.168.x、169.254.x、IPv6 链路本地 / ULA）时才能访问，公网地址一律拒绝。局域网页面没有密码，请勿在路由器上把 7381 端口映射到公网。Host 头只接受 IP、localhost 或本机主机名（防 DNS 重绑定），所有修改请求都必须带自定义请求头，浏览器中的其他网页无法调用它。想恢复为仅本机可用：`sudo systemctl edit paddesk` 加入 `Environment=PADDESK_LISTEN=127.0.0.1:7381`。服务以无登录权限的 `paddesk` 系统用户运行，只额外拥有 `input` 组权限（读取输入设备、创建虚拟键鼠），并启用了 systemd 的文件系统保护。注意：同一台树莓派上登录的任何本地用户都能打开配置界面。
 
 ## 开发与测试
 
 ```sh
 cd linux
 python3 -m unittest discover -s tests -v        # 逻辑、服务和本机 API 测试，无需硬件
-python3 tests/demo_server.py 7390               # 用模拟设备运行界面: http://127.0.0.1:7390/
+python3 tests/demo_server.py 7390               # 用模拟设备运行界面: http://127.0.0.1:7390/（局域网也可访问）
 sudo systemctl stop paddesk
 sudo python3 -m unittest tests.test_hardware -v # 在树莓派上：用 uinput 虚拟手柄做端到端测试
 sudo systemctl start paddesk

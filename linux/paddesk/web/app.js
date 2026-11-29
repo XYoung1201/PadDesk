@@ -551,11 +551,29 @@ async function init() {
   $("#cecStandby").onclick = () => cecDo("standby", "正在待机");
   $("#cecQuery").onclick = () => cecDo("status", "正在查询");
   try { S.keys = await api("GET", "/api/keys"); S.settings = await api("GET", "/api/settings"); } catch (e) { /* service down: poll reports it */ }
-  if (S.settings) { $("#hogPath").value = S.settings.hog_config; $("#cecDevice").value = S.settings.cec_device || "/dev/cec1"; }
+  if (S.settings) { $("#hogPath").value = S.settings.hog_config; $("#cecDevice").value = S.settings.cec_device || "/dev/cec1"; renderLan(); }
+  $("#lanAccess").onchange = async e => {
+    try { S.settings = await api("POST", "/api/settings", { lan_access: e.target.checked }); footer(S.settings.lan_access ? "已允许局域网访问" : "已关闭局域网访问"); }
+    catch (err) { footer(err.message); }
+    renderLan();
+  };
   await loadHog();
   await poll();
   if (S.state) $("#version").textContent = "PadDesk " + S.state.version;
   setInterval(poll, 120);
+}
+
+function renderLan() {
+  const st = S.settings; if (!st) return;
+  const box = $("#lanAccess");
+  box.checked = !!st.lan_access;
+  box.disabled = !st.local_client;  // switching it off from another machine would lock that machine out
+  box.title = st.local_client ? "" : "只能在树莓派本机修改";
+  const urls = $("#lanUrls"); urls.textContent = "";
+  if (!st.lan_access) { urls.append(h("span", { class: "muted" }, "已关闭")); return; }
+  const list = st.lan_urls || [];
+  if (!list.length) urls.append(h("span", { class: "muted" }, "未检测到局域网地址"));
+  for (const u of list) urls.append(h("a", { href: u, target: "_blank", rel: "noopener" }, u));
 }
 
 async function loadHog() {

@@ -286,5 +286,73 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/keys")[0], 200)
 
 
+class LanAccessTests(unittest.TestCase):
+    def test_host_allowed(self):
+        names = {"raspberrypi", "raspberrypi.local"}
+        for h in ("127.0.0.1:7381", "localhost:7381", "[::1]:7381", "10.0.0.16:7381", "10.0.0.16",
+                  "[fe80::1]:7381", "RaspberryPi.local:7381", "raspberrypi:7381"):
+            self.assertTrue(server.host_allowed(h, names), h)
+        for h in ("", "evil.example:7381", "10.0.0.16.evil.example", "raspberrypi.evil.example"):
+            self.assertFalse(server.host_allowed(h, names), h)
+
+    def test_client_allowed(self):
+        for ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            self.assertTrue(server.client_allowed(ip, False), ip)
+        for ip in ("10.0.0.23", "192.168.1.5", "172.20.0.2", "169.254.3.4", "fe80::2", "fd00::5", "::ffff:192.168.1.9"):
+            self.assertTrue(server.client_allowed(ip, True), ip)
+            self.assertFalse(server.client_allowed(ip, False), ip)
+        for ip in ("8.8.8.8", "2001:4860::8888", "", "nonsense"):
+            self.assertFalse(server.client_allowed(ip, True), ip)
+
+    def test_listen_parsing(self):
+        self.assertEqual(server.parse_listen(""), ("0.0.0.0", 7381))
+        self.assertEqual(server.parse_listen("127.0.0.1:7381"), ("127.0.0.1", 7381))
+        self.assertEqual(server.parse_listen(":8080"), ("0.0.0.0", 8080))
+        self.assertEqual(server.parse_listen("[::]:7381"), ("::", 7381))
+        with self.assertRaises(SystemExit):
+            server.parse_listen("evil.example:7381")
+        self.assertEqual(server.connect_address(("0.0.0.0", 7381)), ("127.0.0.1", 7381))
+        self.assertEqual(server.connect_address(("127.0.0.1", 9)), ("127.0.0.1", 9))
+        self.assertEqual(server.lan_urls(("127.0.0.1", 7381)), [])
+        self.assertTrue(all(u.endswith(":7381/") for u in server.lan_urls(("0.0.0.0", 7381))))
+
+    def test_toggle_and_lan_client(self):
+        with tempfile.TemporaryDirectory() as d:
+            pad = FakeTracked("gamepad", "pad1", "Test Pad", [A, B], {0: 0.0, 1: 0.0})
+            svc = Service(Store(d), FakeManager(pad), RecordingOutput())
+            httpd = server.start(svc, ("0.0.0.0", 0))
+            port = httpd.server_address[1]
+            try:
+                def req(host, method="GET", path="/api/settings", body=None):
+                    data = json.dumps(body).encode() if body is not None else None
+                    r = urllib.request.Request("http://%s:%d%s" % (host, port, path), data=data, method=method,
+                                               headers={"X-PadDesk": "1", "Content-Type": "application/json"})
+                    try:
+                        with urllib.request.urlopen(r, timeout=3) as resp:
+                            raw = resp.read()
+                            return resp.status, json.loads(raw) if path.startswith("/api/") else raw
+                    except urllib.error.HTTPError as ex:
+                        return ex.code, ex.read()
+                code, st = req("127.0.0.1")
+                self.assertEqual(code, 200)
+                self.assertTrue(st["lan_access"] and st["local_client"])
+                lan = [a for a in server.lan_addresses() if server.client_allowed(a, True)]
+                if lan:
+                    code, st = req(lan[0])
+                    self.assertEqual(code, 200)
+                    self.assertFalse(st["local_client"])
+                    self.assertEqual(req(lan[0], "POST", body={"lan_access": False})[0], 400)
+                code, st = req("127.0.0.1", "POST", body={"lan_access": False})
+                self.assertFalse(st["lan_access"])
+                self.assertFalse(Store(d).load_settings()["lan_access"])
+                if lan:
+                    self.assertEqual(req(lan[0])[0], 403)
+                    self.assertEqual(req(lan[0], path="/")[0], 403)
+                self.assertEqual(req("127.0.0.1", path="/")[0], 200)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()
