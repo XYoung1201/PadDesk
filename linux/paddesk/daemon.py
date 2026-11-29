@@ -27,7 +27,9 @@ def main():
     service = Service(store, DeviceManager(), output, output_error=error)
     service.start_cec()
     httpd = server.start(service, listen)
-    log.info("PadDesk %s · state %s · UI http://%s:%d/", __version__, state, listen[0], listen[1])
+    log.info("PadDesk %s · state %s · UI http://%s:%d/", __version__, state, *server.connect_address(listen))
+    for url in server.lan_urls(listen):
+        log.info("局域网配置页 %s（%s）", url, "已开启" if service.lan_access() else "已关闭，可在本机设置中开启")
 
     def stop(*_):
         service.stopping = True

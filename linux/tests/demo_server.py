@@ -1,4 +1,4 @@
-"""Runs the UI against simulated devices (no hardware needed): python3 tests/demo_server.py [port]"""
+"""Runs the UI against simulated devices (no hardware needed, LAN reachable): python3 tests/demo_server.py [port]"""
 import os
 import sys
 import tempfile
@@ -22,7 +22,7 @@ cec = FakeTracked("keys", "0000:0000:vc4-hdmi-0", "vc4-hdmi-0", [28, 103, 108])
 kbd = FakeTracked("keys", "046d:c52b:Logitech USB Receiver", "Logitech USB Receiver", [29, 30])
 svc = Service(Store(tempfile.mkdtemp()), FakeManager(pad, ir, cec, kbd), RecordingOutput())
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 7381
-server.start(svc, ("127.0.0.1", port))
+server.start(svc, ("0.0.0.0", port))
 
 
 def animate():
@@ -37,6 +37,6 @@ def animate():
 
 
 threading.Thread(target=animate, daemon=True).start()
-print("demo UI on http://127.0.0.1:%d/" % port, flush=True)
+print("demo UI on http://127.0.0.1:%d/  LAN: %s" % (port, " ".join(server.lan_urls(("0.0.0.0", port)))), flush=True)
 while True:
     time.sleep(3600)

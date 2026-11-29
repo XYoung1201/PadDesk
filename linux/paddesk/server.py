@@ -1,13 +1,20 @@
-"""Local HTTP API and static files for the configuration UI.
+"""HTTP API and static files for the configuration UI.
 
-Bound to loopback only. Requests must name a loopback Host (blocks DNS rebinding) and every change
-must carry the X-PadDesk header (a custom header forces a CORS preflight that we never grant, so
-web pages in a browser cannot drive the service).
+Listens on all IPv4 addresses (port 7381) so phones and computers on the home network can open the
+UI. Who may connect:
+- the Pi itself (loopback) always;
+- other machines only while "局域网访问" is on (default) and only from private / link-local
+  addresses, so a port forward or a public address never reaches it.
+Requests must name an IP literal, a loopback name or this machine's own host name in Host (blocks DNS
+rebinding), and every change must carry the X-PadDesk header (a custom header forces a CORS preflight
+that we never grant, so web pages in a browser cannot drive the service).
 """
 
+import ipaddress
 import json
 import mimetypes
 import os
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -15,8 +22,91 @@ from urllib.parse import parse_qs, urlparse
 from . import keys
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
-DEFAULT_LISTEN = ("127.0.0.1", 7381)
+DEFAULT_LISTEN = ("0.0.0.0", 7381)
 LOOPBACK = {"127.0.0.1", "localhost", "[::1]"}
+
+
+def _ip(text):
+    try:
+        return ipaddress.ip_address(text.strip("[]").split("%", 1)[0])
+    except ValueError:
+        return None
+
+
+def own_names():
+    name = socket.gethostname().lower()
+    short = name.split(".", 1)[0]
+    return {name, short, short + ".local"}
+
+
+def host_allowed(host_header, names=None):
+    """Host must be an IP literal, a loopback name or this machine's name (DNS rebinding needs a domain)."""
+    host = (host_header or "").strip().lower()
+    if host.startswith("["):
+        host = host[:host.find("]") + 1] if "]" in host else host
+    elif host.count(":") == 1:
+        host = host.rsplit(":", 1)[0]
+    host = host.rstrip(".")
+    if not host:
+        return False
+    if host in LOOPBACK or _ip(host) is not None:
+        return True
+    return host in (names if names is not None else own_names())
+
+
+def is_loopback(client):
+    ip = _ip(client or "")
+    if ip is not None and getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return ip is not None and ip.is_loopback
+
+
+def client_allowed(client, lan_on):
+    """Loopback always; other clients only with LAN access on and from a private / link-local address."""
+    ip = _ip(client or "")
+    if ip is None:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return True
+    return bool(lan_on) and (ip.is_private or ip.is_link_local) and not ip.is_unspecified
+
+
+def lan_addresses():
+    """Best-effort list of this machine's IPv4 addresses on the local network."""
+    found = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("10.255.255.255", 1))  # no packet is sent; picks the outgoing interface
+            found.append(s.getsockname()[0])
+        finally:
+            s.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.append(info[4][0])
+    except OSError:
+        pass
+    out = []
+    for a in found:
+        ip = _ip(a)
+        if ip is not None and not ip.is_loopback and a not in out:
+            out.append(a)
+    return out
+
+
+def lan_urls(listen):
+    host, port = listen[0], listen[1]
+    if host in ("0.0.0.0", "::", ""):
+        hosts = lan_addresses() + [socket.gethostname().split(".", 1)[0].lower() + ".local"]
+    elif is_loopback(host) or host == "localhost":
+        hosts = []
+    else:
+        hosts = [host]
+    return ["http://%s:%d/" % (h, port) for h in hosts]
 
 
 def make_handler(service):
@@ -27,8 +117,10 @@ def make_handler(service):
             pass
 
         def _host_ok(self):
-            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].lower()
-            return host in LOOPBACK
+            return host_allowed(self.headers.get("Host"))
+
+        def _client_ok(self):
+            return client_allowed(self.client_address[0], service.lan_access())
 
         def _send(self, code, body, ctype="application/json; charset=utf-8"):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -52,6 +144,9 @@ def make_handler(service):
             return data
 
         def _dispatch(self, method):
+            if not self._client_ok():
+                return self._send(403, {"error": "局域网访问已关闭，请在树莓派本机的“设置”中开启。"}) if self.path.startswith("/api/") \
+                    else self._send(403, "局域网访问已关闭，请在树莓派本机的 PadDesk 设置中开启。".encode("utf-8"), "text/plain; charset=utf-8")
             if not self._host_ok():
                 return self._send(403, {"error": "forbidden"})
             url = urlparse(self.path)
@@ -84,9 +179,11 @@ def make_handler(service):
                 if route == ("GET", "/api/hog"):
                     return self._send(200, service.hog())
                 if route == ("GET", "/api/settings"):
-                    return self._send(200, service.get_settings())
+                    return self._send(200, self._settings(service.get_settings()))
                 if route == ("POST", "/api/settings"):
-                    return self._send(200, service.update_settings(body))
+                    if "lan_access" in body and not is_loopback(self.client_address[0]) and body["lan_access"] is not True:
+                        raise ValueError("只能在树莓派本机关闭局域网访问（否则会把自己锁在外面）。")
+                    return self._send(200, self._settings(service.update_settings(body)))
                 if route == ("GET", "/api/cec"):
                     return self._send(200, service.cec_status())
                 if route == ("POST", "/api/cec"):
@@ -113,6 +210,12 @@ def make_handler(service):
             except ValueError as ex:
                 return self._send(400, {"error": str(ex)})
 
+        def _settings(self, d):
+            d = dict(d)
+            d["lan_urls"] = lan_urls(self.server.server_address)
+            d["local_client"] = is_loopback(self.client_address[0])
+            return d
+
         def _static(self, path):
             name = "index.html" if path in ("/", "") else path.lstrip("/")
             full = os.path.realpath(os.path.join(WEB, name))
@@ -137,17 +240,29 @@ def make_handler(service):
 
 
 def parse_listen(text):
+    """PADDESK_LISTEN: "port", ":port" or "host:port"; 127.0.0.1:7381 keeps the UI local only."""
     if not text:
         return DEFAULT_LISTEN
-    host, _, port = text.rpartition(":")
-    host = host or DEFAULT_LISTEN[0]
-    if host not in ("127.0.0.1", "localhost"):
-        raise SystemExit("PADDESK_LISTEN 只能绑定本机回环地址。")
+    host, _, port = text.strip().rpartition(":")
+    host = host.strip("[]") or DEFAULT_LISTEN[0]
+    if host != "localhost" and _ip(host) is None:
+        raise SystemExit("PADDESK_LISTEN 的地址必须是 IP，例如 0.0.0.0:7381 或 127.0.0.1:7381。")
     return host, int(port)
 
 
+def connect_address(listen):
+    """Where local tools (paddesk CLI / UI window) should connect for a given listen address."""
+    host = listen[0]
+    return ("127.0.0.1" if host in ("0.0.0.0", "", "localhost") else "::1" if host == "::" else host), listen[1]
+
+
+class _Server6(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
 def start(service, listen=DEFAULT_LISTEN):
-    httpd = ThreadingHTTPServer(listen, make_handler(service))
+    cls = _Server6 if ":" in listen[0] else ThreadingHTTPServer
+    httpd = cls(listen, make_handler(service))
     httpd.daemon_threads = True
     thread = threading.Thread(target=httpd.serve_forever, name="paddesk-http", daemon=True)
     thread.start()

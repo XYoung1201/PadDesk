@@ -117,6 +117,10 @@
         <div class="row"><input id="cecDevice" placeholder="/dev/cec1"><button id="cecSave" class="ghost">保存</button></div>
         <div class="row"><button id="cecOn" class="ghost">开机</button><button id="cecStandby" class="ghost">待机</button><button id="cecQuery" class="ghost">查询状态</button></div>
         <p id="cecInfo" class="muted"></p>
+        <h3>局域网访问</h3>
+        <p class="muted">同一 Wi-Fi / 路由器下的手机或电脑，用浏览器打开下面的地址即可配置映射，功能和本窗口相同。只接受家庭局域网（10.x、172.16–31.x、192.168.x）的设备，没有密码，请勿把端口映射到公网。</p>
+        <label class="check"><input type="checkbox" id="lanAccess"> 允许局域网内其他设备打开配置页</label>
+        <div id="lanUrls" class="urls"></div>
         <h3>后台运行</h3>
         <p class="muted">映射由系统服务 <code>paddesk.service</code> 执行，开机自动启动；关闭这个窗口不影响映射。暂停 / 恢复：<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F12</kbd>，或终端执行 <code>paddesk toggle</code>。</p>
         <p class="muted" id="version"></p>

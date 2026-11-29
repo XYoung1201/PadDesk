@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.request
 
-from .server import parse_listen
+from .server import connect_address, parse_listen
 
 USAGE = """用法: paddesk [ui|status|pause|resume|toggle|agent|cec]
   ui       打开配置界面（默认）。关闭窗口后后台服务继续运行。
@@ -23,8 +23,8 @@ USAGE = """用法: paddesk [ui|status|pause|resume|toggle|agent|cec]
 
 
 def base():
-    host, port = parse_listen(os.environ.get("PADDESK_LISTEN", ""))
-    return "http://%s:%d" % (host, port)
+    host, port = connect_address(parse_listen(os.environ.get("PADDESK_LISTEN", "")))
+    return "http://%s:%d" % ("[%s]" % host if ":" in host else host, port)
 
 
 def call(method, path, body=None, timeout=3):
@@ -149,6 +149,12 @@ def main(argv=None):
             print("按键外设: %d 个" % len(s["key_devices"]))
             if s["output_error"]:
                 print(s["output_error"])
+            st = call("GET", "/api/settings")
+            urls = st.get("lan_urls") or []
+            if not st.get("lan_access", True):
+                print("局域网配置页: 已关闭")
+            elif urls:
+                print("局域网配置页: " + "  ".join(urls))
             return 0
         if cmd in ("pause", "resume", "toggle"):
             body = {} if cmd == "toggle" else {"paused": cmd == "pause"}
