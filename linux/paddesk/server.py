@@ -73,29 +73,65 @@ def client_allowed(client, lan_on):
     return bool(lan_on) and (ip.is_private or ip.is_link_local) and not ip.is_unspecified
 
 
-def lan_addresses():
-    """Best-effort list of this machine's IPv4 addresses on the local network."""
-    found = []
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            s.connect(("10.255.255.255", 1))  # no packet is sent; picks the outgoing interface
-            found.append(s.getsockname()[0])
-        finally:
-            s.close()
-    except OSError:
-        pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            found.append(info[4][0])
-    except OSError:
-        pass
+HOME_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+# Interfaces whose addresses no other machine on the home network can reach.
+VIRTUAL_IF = ("lo", "docker", "veth", "br-", "virbr", "tun", "tap", "utun", "wg", "zt", "tailscale", "meta", "clash", "mihomo")
+
+
+def _iface_ipv4():
+    """(interface, IPv4) pairs on Linux, via SIOCGIFADDR; empty elsewhere."""
     out = []
-    for a in found:
-        ip = _ip(a)
-        if ip is not None and not ip.is_loopback and a not in out:
-            out.append(a)
+    try:
+        import fcntl
+        import struct
+        names = [n for _, n in socket.if_nameindex()]
+    except (ImportError, OSError, AttributeError):
+        return out
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        for name in names:
+            try:
+                res = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", name[:15].encode()))  # SIOCGIFADDR
+                out.append((name, socket.inet_ntoa(res[20:24])))
+            except OSError:
+                pass
+    finally:
+        s.close()
     return out
+
+
+def pick_lan_addresses(pairs):
+    """Keep home-network addresses (10/8, 172.16/12, 192.168/16) of physical-looking interfaces.
+
+    Proxy tunnels (Clash / mihomo use 198.18.0.0/15), VPNs and containers are left out; wired and
+    Wi-Fi interfaces come first."""
+    keep = []
+    for name, addr in pairs:
+        ip = _ip(addr)
+        if ip is None or ip.version != 4 or not any(ip in n for n in HOME_NETS):
+            continue
+        if name.lower().startswith(VIRTUAL_IF):
+            continue
+        if addr not in [a for _, a in keep]:
+            keep.append((name, addr))
+    rank = lambda p: 0 if p[0].startswith(("eth", "en", "wlan", "wl")) else 1
+    return [a for _, a in sorted(keep, key=rank)]
+
+
+def lan_addresses():
+    """This machine's IPv4 addresses that other devices on the home network can open."""
+    pairs = _iface_ipv4()
+    if not pairs:  # non-Linux fallback: the outgoing address, if it is a home-network one
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s.connect(("10.255.255.255", 1))  # no packet is sent
+                pairs = [("?", s.getsockname()[0])]
+            finally:
+                s.close()
+        except OSError:
+            pass
+    return pick_lan_addresses(pairs)
 
 
 def lan_urls(listen):
