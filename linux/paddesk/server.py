@@ -84,8 +84,9 @@ def _iface_ipv4():
     try:
         import fcntl
         import struct
-        names = [n for _, n in socket.if_nameindex()]
-    except (ImportError, OSError, AttributeError):
+        # /sys/class/net, not socket.if_nameindex(): that needs AF_NETLINK, which the service unit blocks.
+        names = sorted(os.listdir("/sys/class/net"))
+    except (ImportError, OSError):
         return out
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
