@@ -65,9 +65,10 @@ class HardwareTests(unittest.TestCase):
             t.start()
             try:
                 deadline = time.time() + 5
-                while time.time() < deadline and not svc.devices.gamepads():
+                pads = []
+                while time.time() < deadline and not pads:  # a real pad may already be connected: wait for ours
                     time.sleep(0.1)
-                pads = [p for p in svc.devices.gamepads() if p.name == "Virtual Test Gamepad"]
+                    pads = [p for p in svc.devices.gamepads() if p.name == "Virtual Test Gamepad"]
                 self.assertTrue(pads, "virtual gamepad not found")
                 svc.select_device(pads[0].id)
                 prof = svc.get_profile("pad")

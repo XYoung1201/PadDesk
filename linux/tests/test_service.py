@@ -304,6 +304,12 @@ class LanAccessTests(unittest.TestCase):
         for ip in ("8.8.8.8", "2001:4860::8888", "", "nonsense"):
             self.assertFalse(server.client_allowed(ip, True), ip)
 
+    def test_lan_address_picking(self):
+        pairs = [("lo", "127.0.0.1"), ("Meta", "198.18.0.1"), ("docker0", "172.17.0.1"), ("tailscale0", "100.64.0.3"),
+                 ("eth0", "8.8.4.4"), ("wlan0", "10.0.0.16"), ("usb0", "192.168.7.2"), ("eth1", "192.168.1.20")]
+        self.assertEqual(server.pick_lan_addresses(pairs), ["10.0.0.16", "192.168.1.20", "192.168.7.2"])
+        self.assertEqual(server.pick_lan_addresses([("utun3", "10.8.0.2")]), [])
+
     def test_listen_parsing(self):
         self.assertEqual(server.parse_listen(""), ("0.0.0.0", 7381))
         self.assertEqual(server.parse_listen("127.0.0.1:7381"), ("127.0.0.1", 7381))
@@ -336,7 +342,7 @@ class LanAccessTests(unittest.TestCase):
                 code, st = req("127.0.0.1")
                 self.assertEqual(code, 200)
                 self.assertTrue(st["lan_access"] and st["local_client"])
-                lan = [a for a in server.lan_addresses() if server.client_allowed(a, True)]
+                lan = [a for _, a in server._iface_ipv4() if server.client_allowed(a, True) and not server.is_loopback(a)]
                 if lan:
                     code, st = req(lan[0])
                     self.assertEqual(code, 200)
