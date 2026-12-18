@@ -116,6 +116,13 @@ async function saveProfile(scope, mutate, okText) {
 
 // ---- mapping list and editor -------------------------------------------------------------
 
+// an axis mapping on a stick that moves the mouse continuously is skipped by the engine
+function stickTaken(p, m) {
+  const a = /^axis:(\d+):/.exec(m.id); if (!a) return false;
+  const code = +a[1];
+  return (p.stick_enabled && (code === p.stick_x || code === p.stick_y)) || (p.fine_enabled && (code === p.fine_x || code === p.fine_y));
+}
+
 function renderList(scope) {
   const box = $("#list-" + scope), keep = box.scrollTop;
   // re-rendering after a save must not jump back to the top: hold the height while rebuilding
@@ -128,7 +135,7 @@ function renderList(scope) {
     ? "点击“学习按键”，再按遥控器、蓝牙遥控器、翻页笔或电视遥控器（HDMI-CEC）上的键，把它加入列表后设置输出。"
     : "这个手柄没有报告任何按键。"));
   for (const m of p.mappings) {
-    const st = scope === "remote" ? (m.target === "none" ? "未设置" : "已设置") : m.locked ? "固定" : m.confirmed ? "已对准" : "待确认";
+    const st = scope === "remote" ? (m.target === "none" ? "未设置" : "已设置") : stickTaken(p, m) ? "摇杆移动中" : m.locked ? "固定" : m.confirmed ? "已对准" : "待确认";
     box.append(h("div", { class: "item" + (m.id === S.sel[scope] ? " sel" : ""), "data-id": m.id, onclick: () => select(scope, m.id),
       ondblclick: () => { select(scope, m.id); quickMap(scope, m.id); } },
       h("div", {}, h("div", { class: "nm" }, physical(m)), h("div", { class: "raw" }, m.caption)),
@@ -386,7 +393,8 @@ function livePad(st) {
     }
   }
   for (const scope of ["pad", "remote"]) for (const row of document.querySelectorAll("#list-" + scope + " .item")) row.classList.toggle("on", active.has(row.dataset.id));
-  $("#stickVal").textContent = st.stick.map(v => v.toFixed(2)).join(", ");
+  const sv = st.stick.map(v => v.toFixed(2));
+  $("#stickVal").textContent = "快 " + sv.slice(0, 2).join(", ") + " · 慢 " + sv.slice(2, 4).join(", ");
   const names = [];
   for (const scope of ["pad", "remote"]) if (S.prof[scope]) for (const m of S.prof[scope].mappings) if (active.has(m.id)) names.push(physical(m));
   $("#pressed").textContent = names.length ? names.join("、") : "—";
@@ -399,16 +407,19 @@ function renderMotion() {
   for (const el of f.elements) el.disabled = !p;
   if (!p) return;
   const axes = Object.keys(S.state ? S.state.axes : {}).map(Number);
-  for (const n of ["stick_x", "stick_y"]) {
+  for (const n of ["stick_x", "stick_y", "fine_x", "fine_y"]) {
     const sel = f.elements[n]; sel.textContent = "";
     const opts = [...new Set([...axes, p[n]])].sort((a, b) => a - b);
     for (const a of opts) sel.append(h("option", { value: a, selected: a === p[n] }, AXIS_NAMES[a] || "ABS " + a));
   }
   f.elements.stick_enabled.checked = p.stick_enabled;
+  f.elements.fine_enabled.checked = p.fine_enabled;
+  f.elements.fine_invert_x.checked = p.fine_sign_x < 0;
+  f.elements.fine_invert_y.checked = p.fine_sign_y < 0;
   f.elements.repeat_enabled.checked = p.repeat_enabled;
   f.elements.invert_x.checked = p.sign_x < 0;
   f.elements.invert_y.checked = p.sign_y < 0;
-  for (const n of ["speed", "deadzone", "curve", "h_step", "v_step", "repeat_delay_ms", "repeat_interval_ms"]) f.elements[n].value = p[n];
+  for (const n of ["speed", "fine_speed", "deadzone", "curve", "h_step", "v_step", "repeat_delay_ms", "repeat_interval_ms"]) f.elements[n].value = p[n];
   for (const r of f.querySelectorAll("input[type=range]")) r.nextElementSibling.textContent = r.value;
 }
 
@@ -522,16 +533,21 @@ async function init() {
   f.onsubmit = e => {
     e.preventDefault();
     const v = n => f.elements[n].value;
-    if (v("stick_x") === v("stick_y")) { footer("水平轴和垂直轴不能相同。"); return; }
+    if (v("stick_x") === v("stick_y") || v("fine_x") === v("fine_y")) { footer("水平轴和垂直轴不能相同。"); return; }
+    if (f.elements.stick_enabled.checked && f.elements.fine_enabled.checked &&
+        [v("fine_x"), v("fine_y")].some(a => a === v("stick_x") || a === v("stick_y"))) { footer("快速和细调摇杆不能使用同一个轴。"); return; }
     saveProfile("pad", p => {
       p.stick_enabled = f.elements.stick_enabled.checked; p.repeat_enabled = f.elements.repeat_enabled.checked;
       p.sign_x = f.elements.invert_x.checked ? -1 : 1; p.sign_y = f.elements.invert_y.checked ? -1 : 1;
       p.stick_x = +v("stick_x"); p.stick_y = +v("stick_y");
-      for (const n of ["speed", "deadzone", "curve"]) p[n] = +v(n);
+      p.fine_enabled = f.elements.fine_enabled.checked;
+      p.fine_sign_x = f.elements.fine_invert_x.checked ? -1 : 1; p.fine_sign_y = f.elements.fine_invert_y.checked ? -1 : 1;
+      p.fine_x = +v("fine_x"); p.fine_y = +v("fine_y");
+      for (const n of ["speed", "fine_speed", "deadzone", "curve"]) p[n] = +v(n);
       for (const n of ["h_step", "v_step", "repeat_delay_ms", "repeat_interval_ms"]) p[n] = Math.round(+v(n));
     }, "移动设置已保存");
   };
-  $("#centerBtn").onclick = () => api("POST", "/api/center", {}).then(() => footer("已记录摇杆中心")).catch(e => footer(e.message));
+  $("#centerBtn").onclick = () => api("POST", "/api/center", {}).then(() => footer("已记录两个摇杆的中心")).catch(e => footer(e.message));
   $("#hogSave").onclick = async () => {
     try { S.settings = await api("POST", "/api/settings", { hog_config: $("#hogPath").value }); await loadHog(); footer("HOG 配置路径已保存"); }
     catch (e) { footer(e.message); }

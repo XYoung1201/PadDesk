@@ -153,7 +153,40 @@ class EngineTests(unittest.TestCase):
             total += e.tick(pad(axes={0: 1.0, 1: 0.0}), t, p, True).dx
         self.assertTrue(700 <= total <= 820, total)  # ~800 px/s at full tilt
 
-    def test_capture_detector(self):
+    def test_right_stick_moves_slowly_and_smoothly(self):
+        p = profile()
+        p.fine_speed = 150.0
+        e = InputEngine()
+        e.tick(pad(axes={0: 0.0, 1: 0.0, 3: 0.0, 4: 0.0}), 0.0, p, True)
+        moves, t = [], 0.0
+        for _ in range(125):  # one second at the service's 125 Hz frame rate
+            t += 1 / 125.0
+            moves.append(e.tick(pad(axes={0: 0.0, 1: 0.0, 3: 1.0, 4: 0.0}), t, p, True).dx)
+        self.assertTrue(140 <= sum(moves) <= 151, sum(moves))
+        self.assertLessEqual(max(moves), 2)  # every frame moves a pixel or two: no jumps
+        self.assertNotIn(0, moves[1:])
+
+    def test_right_stick_overrides_its_axis_mappings(self):
+        up = Mapping(Source("axis", 4, -1, 0.0, 0.43), "右摇杆 ↑", True, "up")
+        p = profile(up)
+        e = InputEngine()
+        e.tick(pad(axes={0: 0.0, 1: 0.0, 3: 0.0, 4: 0.0}), 0.0, p, True)
+        r = e.tick(pad(axes={0: 0.0, 1: 0.0, 3: 0.0, 4: -1.0}), 0.02, p, True)
+        self.assertEqual(r.dy, -4)  # 200 px/s for 0.02 s, not a 20 px d-pad step
+        p.fine_enabled = False
+        e = InputEngine()
+        e.tick(pad(axes={0: 0.0, 1: 0.0, 3: 0.0, 4: 0.0}), 0.0, p, True)
+        self.assertEqual(e.tick(pad(axes={0: 0.0, 1: 0.0, 3: 0.0, 4: -1.0}), 0.02, p, True).dy, -20)
+
+    def test_sticks_cannot_share_an_axis(self):
+        from paddesk.model import InvalidProfile
+        p = profile()
+        p.fine_x = 0
+        self.assertRaises(InvalidProfile, p.validate)
+        p.fine_enabled = False
+        p.validate()
+
+
         base = pad(axes={0: 0.0, 1: 0.0, 2: -1.0})
         d = CaptureDetector(base, ignore=(0, 1))
         self.assertIsNone(d.poll(pad(A, axes={0: 0.0, 1: 0.0, 2: -1.0})))  # held at start: not ready
@@ -175,6 +208,8 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("axis:2:+", ids)
         self.assertNotIn("axis:2:-", ids)  # trigger rests at -1
         self.assertNotIn("axis:0:+", ids)  # left stick is the mouse
+        self.assertTrue(p.fine_enabled)
+        self.assertEqual(Profile.from_json({k: v for k, v in p.to_json().items() if not k.startswith("fine")}).fine_enabled, True)
         with tempfile.TemporaryDirectory() as d:
             st = Store(d)
             st.save_profile(p)

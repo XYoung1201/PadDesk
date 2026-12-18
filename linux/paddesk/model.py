@@ -309,8 +309,10 @@ class Profile:
     FIELDS = {  # name: (default, min, max)
         "h_step": (30, 1, 5000), "v_step": (20, 1, 5000),
         "repeat_delay_ms": (350, 100, 5000), "repeat_interval_ms": (90, 30, 5000),
-        "deadzone": (0.16, 0.05, 0.5), "speed": (800.0, 50, 3000), "curve": (1.6, 1, 3),
+        "deadzone": (0.16, 0.05, 0.5), "speed": (800.0, 50, 5000), "curve": (1.6, 1, 3),
         "center_x": (0.0, -1, 1), "center_y": (0.0, -1, 1),
+        # second stick (right stick by default) for slow, precise movement
+        "fine_speed": (200.0, 10, 3000), "fine_center_x": (0.0, -1, 1), "fine_center_y": (0.0, -1, 1),
     }
 
     def __init__(self, device_id="", device_name=""):
@@ -324,9 +326,21 @@ class Profile:
         self.stick_enabled = True
         self.stick_x, self.stick_y = keys.ABS["X"], keys.ABS["Y"]
         self.sign_x = self.sign_y = 1
+        self.fine_enabled = True
+        self.fine_x, self.fine_y = keys.ABS["RX"], keys.ABS["RY"]
+        self.fine_sign_x = self.fine_sign_y = 1
         self.dpad_mode = "mouse"
         self.dpad_other = {}  # source id -> output the d-pad direction had in the other mode
         self.mappings = []
+
+    def stick_axes(self):
+        """Axes that move the mouse continuously; button-style mappings on them are skipped."""
+        out = set()
+        if self.stick_enabled:
+            out.update((self.stick_x, self.stick_y))
+        if self.fine_enabled:
+            out.update((self.fine_x, self.fine_y))
+        return out
 
     def set_dpad_mode(self, mode):
         """Switch the d-pad between moving the mouse and sending direction keys. Each direction's output in
@@ -356,6 +370,9 @@ class Profile:
                 raise InvalidProfile("配置参数无效：%s" % k)
         if self.stick_x == self.stick_y or self.stick_x < 0 or self.stick_y < 0 or abs(self.sign_x) != 1 or abs(self.sign_y) != 1:
             raise InvalidProfile("摇杆设置无效。")
+        if (self.fine_x == self.fine_y or self.fine_x < 0 or self.fine_y < 0 or abs(self.fine_sign_x) != 1 or abs(self.fine_sign_y) != 1
+                or self.fine_enabled and self.stick_enabled and {self.fine_x, self.fine_y} & {self.stick_x, self.stick_y}):
+            raise InvalidProfile("细调摇杆设置无效：两个摇杆不能使用同一个轴。")
         if self.visual_layout not in ("xbox", "nintendo"):
             raise InvalidProfile("布局无效。")
         if self.dpad_mode not in DPAD_MODES or not isinstance(self.dpad_other, dict):
@@ -382,7 +399,9 @@ class Profile:
         d = {"version": self.version, "device_id": self.device_id, "device_name": self.device_name,
              "visual_layout": self.visual_layout, "repeat_enabled": self.repeat_enabled,
              "stick_enabled": self.stick_enabled, "stick_x": self.stick_x, "stick_y": self.stick_y,
-             "sign_x": self.sign_x, "sign_y": self.sign_y, "dpad_mode": self.dpad_mode, "dpad_other": self.dpad_other}
+             "sign_x": self.sign_x, "sign_y": self.sign_y,
+             "fine_enabled": self.fine_enabled, "fine_x": self.fine_x, "fine_y": self.fine_y,
+             "fine_sign_x": self.fine_sign_x, "fine_sign_y": self.fine_sign_y, "dpad_mode": self.dpad_mode, "dpad_other": self.dpad_other}
         for k in self.FIELDS:
             d[k] = getattr(self, k)
         d["mappings"] = [m.to_json() for m in self.mappings]
@@ -396,10 +415,10 @@ class Profile:
         for k in cls.FIELDS:
             if k in d:
                 setattr(p, k, d[k])
-        for k in ("repeat_enabled", "stick_enabled"):
+        for k in ("repeat_enabled", "stick_enabled", "fine_enabled"):
             if k in d:
                 setattr(p, k, bool(d[k]))
-        for k in ("stick_x", "stick_y", "sign_x", "sign_y"):
+        for k in ("stick_x", "stick_y", "sign_x", "sign_y", "fine_x", "fine_y", "fine_sign_x", "fine_sign_y"):
             if k in d:
                 setattr(p, k, int(d[k]))
         p.dpad_mode = d.get("dpad_mode", "mouse") or "mouse"
