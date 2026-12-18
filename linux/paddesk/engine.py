@@ -25,6 +25,7 @@ class FrameResult:
         self.events = []
         self.actions = []   # one-shot actions started by a press, e.g. ("cec", "on")
         self.stick_x = self.stick_y = 0.0
+        self.fine_x = self.fine_y = 0.0
 
 
 def _priority(token):
@@ -33,7 +34,7 @@ def _priority(token):
     return 0 if keys.is_modifier(int(token[2:])) else 1
 
 
-def stick(s, p):
+def _stick(s, p, ax, ay, cx, cy, sx, sy):
     def axis(code, center, sign):
         v = s.axes.get(code)
         if v is None:
@@ -41,12 +42,22 @@ def stick(s, p):
         delta = v - center
         span = (1 - center) if delta >= 0 else (1 + center)
         return max(-1.0, min(1.0, delta / max(1e-6, span))) * sign
-    x, y = axis(p.stick_x, p.center_x, p.sign_x), axis(p.stick_y, p.center_y, p.sign_y)
+    x, y = axis(ax, cx, sx), axis(ay, cy, sy)
     mag = math.hypot(x, y)
     if mag <= p.deadzone:
         return 0.0, 0.0
     amount = ((min(1.0, mag) - p.deadzone) / (1 - p.deadzone)) ** p.curve
     return x / mag * amount, y / mag * amount
+
+
+def stick(s, p):
+    """The fast stick (left by default), each axis in -1..1 after deadzone and curve."""
+    return _stick(s, p, p.stick_x, p.stick_y, p.center_x, p.center_y, p.sign_x, p.sign_y)
+
+
+def fine_stick(s, p):
+    """The slow, precise stick (right by default); same deadzone and curve as the fast one."""
+    return _stick(s, p, p.fine_x, p.fine_y, p.fine_center_x, p.fine_center_y, p.fine_sign_x, p.fine_sign_y)
 
 
 class InputEngine:
@@ -121,9 +132,13 @@ class InputEngine:
             self._change(desired, result)
             return result
         sx, sy = stick(s, p) if p.stick_enabled else (0.0, 0.0)
+        fx, fy = fine_stick(s, p) if p.fine_enabled else (0.0, 0.0)
         result.stick_x, result.stick_y = sx, sy
+        result.fine_x, result.fine_y = fx, fy
+        moving = sx != 0 or sy != 0 or fx != 0 or fy != 0
+        taken = p.stick_axes()
         if not self.armed:
-            if not s.keys and all(not m.input.active(s) for m in p.mappings if m.target != "none") and sx == 0 and sy == 0:
+            if not s.keys and all(not m.input.active(s) for m in p.mappings if m.target != "none" and not (m.input.kind == "axis" and m.input.code in taken)) and not moving:
                 self.armed = True
             return result
         x = y = 0
@@ -131,12 +146,12 @@ class InputEngine:
         for m in p.mappings:
             if not m.input.active(s):
                 continue
+            if m.input.kind == "axis" and m.input.code in taken:
+                continue
             t = m.target
             if t in ("up", "down", "left", "right"):
                 x += (t == "right") - (t == "left")
                 y += (t == "down") - (t == "up")
-                continue
-            if p.stick_enabled and m.input.kind == "axis" and m.input.code in (p.stick_x, p.stick_y):
                 continue
             if t == "mouse_left":
                 desired.add("M:L")
@@ -187,12 +202,12 @@ class InputEngine:
             desired.update("K:%d" % k for k in self.step)
         result.dx = self._step((x > 0) - (x < 0), "x", now, p) * p.h_step
         result.dy = self._step((y > 0) - (y < 0), "y", now, p) * p.v_step
-        if p.stick_enabled and not partial:
-            if sx == 0 and sy == 0:
+        if not partial:
+            if not moving:
                 self.residual_x = self.residual_y = 0.0
             else:
-                self.residual_x += sx * p.speed * dt
-                self.residual_y += sy * p.speed * dt
+                self.residual_x += (sx * p.speed + fx * p.fine_speed) * dt
+                self.residual_y += (sy * p.speed + fy * p.fine_speed) * dt
                 ix, iy = int(self.residual_x), int(self.residual_y)
                 self.residual_x -= ix
                 self.residual_y -= iy

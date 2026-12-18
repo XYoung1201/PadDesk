@@ -31,7 +31,7 @@
       <g id="dynamic"></g>
     </svg>
     <div class="live">
-      <div><span class="k">摇杆输出</span><span id="stickVal">0.00, 0.00</span></div>
+      <div><span class="k">摇杆输出</span><span id="stickVal">快 0.00, 0.00 · 慢 0.00, 0.00</span></div>
       <div><span class="k">正在按下</span><span id="pressed">—</span></div>
     </div>
   </section>
@@ -75,11 +75,9 @@
 
     <div class="tab" id="tab-motion" hidden>
       <form id="motionForm" class="form">
-        <h3>左摇杆 · 连续移动鼠标</h3>
-        <label class="check"><input type="checkbox" name="stick_enabled"> 启用摇杆移动</label>
-        <label>速度 <span class="hint">像素 / 秒</span><input type="range" name="speed" min="50" max="3000" step="10"><output></output></label>
-        <label>回中死区<input type="range" name="deadzone" min="0.05" max="0.5" step="0.01"><output></output></label>
-        <label>操控曲线<input type="range" name="curve" min="1" max="3" step="0.1"><output></output></label>
+        <h3>左摇杆 · 快速移动鼠标</h3>
+        <label class="check"><input type="checkbox" name="stick_enabled"> 启用快速移动</label>
+        <label>快速速度 <span class="hint">推到底时 像素 / 秒</span><input type="range" name="speed" min="50" max="5000" step="10"><output></output></label>
         <div class="row">
           <label>水平轴<select name="stick_x"></select></label>
           <label>垂直轴<select name="stick_y"></select></label>
@@ -88,7 +86,22 @@
           <label class="check"><input type="checkbox" name="invert_x"> 反转水平</label>
           <label class="check"><input type="checkbox" name="invert_y"> 反转垂直</label>
         </div>
-        <button type="button" id="centerBtn" class="ghost">松开摇杆后记录中心</button>
+        <h3>右摇杆 · 慢速细调鼠标</h3>
+        <p class="muted">启用后右摇杆连续平滑地慢速移动鼠标，原来设在右摇杆方向上的按键映射暂时不生效（关掉即恢复）。</p>
+        <label class="check"><input type="checkbox" name="fine_enabled"> 启用慢速细调</label>
+        <label>细调速度 <span class="hint">推到底时 像素 / 秒</span><input type="range" name="fine_speed" min="10" max="3000" step="10"><output></output></label>
+        <div class="row">
+          <label>水平轴<select name="fine_x"></select></label>
+          <label>垂直轴<select name="fine_y"></select></label>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" name="fine_invert_x"> 反转水平</label>
+          <label class="check"><input type="checkbox" name="fine_invert_y"> 反转垂直</label>
+        </div>
+        <h3>两个摇杆共用</h3>
+        <label>回中死区<input type="range" name="deadzone" min="0.05" max="0.5" step="0.01"><output></output></label>
+        <label>操控曲线 <span class="hint">越大，轻推越慢</span><input type="range" name="curve" min="1" max="3" step="0.1"><output></output></label>
+        <button type="button" id="centerBtn" class="ghost">松开两个摇杆后记录中心</button>
         <h3>方向键 · 步进移动</h3>
         <div class="row">
           <label>水平步长<input type="number" name="h_step" min="1" max="5000"></label>

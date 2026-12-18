@@ -37,6 +37,11 @@ def create_profile(device_id, name, key_codes, axes):
     if has_stick:
         p.center_x = round(axes[keys.ABS["X"]], 4)
         p.center_y = round(axes[keys.ABS["Y"]], 4)
+    has_fine = keys.ABS["RX"] in axes and keys.ABS["RY"] in axes
+    p.fine_enabled = has_fine
+    if has_fine:
+        p.fine_center_x = round(axes[keys.ABS["RX"]], 4)
+        p.fine_center_y = round(axes[keys.ABS["RY"]], 4)
     dpad = {keys.BTN["DPAD_UP"]: "up", keys.BTN["DPAD_DOWN"]: "down", keys.BTN["DPAD_LEFT"]: "left", keys.BTN["DPAD_RIGHT"]: "right"}
     for code in key_codes:
         m = Mapping(Source("key", code), keys.BUTTON_LABELS.get(code, ""))
@@ -92,7 +97,7 @@ class Service:
         self.suspend_until = 0.0
         self.message = ""
         self.stopping = False
-        self.last_stick = (0.0, 0.0)
+        self.last_stick = (0.0, 0.0, 0.0, 0.0)
         self.media_cond = threading.Condition()
         self.media_seq = 0
         self.media_events = []   # (seq, code), newest last
@@ -107,7 +112,7 @@ class Service:
             self.message = "遥控配置未载入：%s" % ex
         if self.remote_profile is None:
             self.remote_profile = Profile(REMOTE_PROFILE_ID, "遥控 / 蓝牙外设")
-            self.remote_profile.stick_enabled = False
+        self.remote_profile.stick_enabled = self.remote_profile.fine_enabled = False
 
     # ---- devices and profiles ----------------------------------------------------------------
 
@@ -233,7 +238,7 @@ class Service:
         s = pad.snapshot() if pad else Snapshot(False)
         if not remote_only:
             r = self.engine.tick(s, now, self.profile_for(pad), enabled, partial)
-            self.last_stick = (r.stick_x, r.stick_y)
+            self.last_stick = (r.stick_x, r.stick_y, r.fine_x, r.fine_y)
             self._apply(r)
             if self.learn and self.learn["scope"] == "pad" and pad is not None:
                 found = self.learn["detector"].poll(s)
@@ -411,7 +416,7 @@ class Service:
                     m.cec_action = ""
             p.validate()
             if scope == "remote":
-                p.stick_enabled = False
+                p.stick_enabled = p.fine_enabled = False
                 self.remote_profile = p
             else:
                 self.profiles[p.device_id] = p
@@ -453,7 +458,7 @@ class Service:
                 if pad is None:
                     raise LookupError("没有连接手柄。")
                 p = self.profile_for(pad)
-                ignore = (p.stick_x, p.stick_y) if p.stick_enabled else ()
+                ignore = tuple(p.stick_axes())
                 self.learn = {"scope": "pad", "deadline": now + LEARN_SECONDS, "detector": CaptureDetector(pad.snapshot(), ignore)}
             else:
                 self.learn = {"scope": "remote", "deadline": now + LEARN_SECONDS}
@@ -488,6 +493,8 @@ class Service:
             p = self.profile_for(pad)
             p.center_x = round(pad.axes.get(p.stick_x, 0.0), 4)
             p.center_y = round(pad.axes.get(p.stick_y, 0.0), 4)
+            p.fine_center_x = round(pad.axes.get(p.fine_x, 0.0), 4)
+            p.fine_center_y = round(pad.axes.get(p.fine_y, 0.0), 4)
             self._bump(p)
             self._save(p)
 
