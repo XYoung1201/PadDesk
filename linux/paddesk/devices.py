@@ -56,6 +56,7 @@ class Tracked:
         self.axes = {}
         self.grabbed = False
         self.key_codes = sorted(dev.capabilities(absinfo=False).get(e.EV_KEY, []))
+        self.moves = e.EV_REL in dev.capabilities(absinfo=False)   # also a mouse
         if kind == "gamepad":
             for code, info in dev.capabilities(absinfo=True).get(e.EV_ABS, []):
                 self.ranges[code] = (info.min, info.max)

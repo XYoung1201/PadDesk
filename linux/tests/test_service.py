@@ -220,10 +220,10 @@ class ServiceTests(unittest.TestCase):
             self.tick(30)   # nothing mapped on them: any overlap counts
             press(self.svc, self.pad, ZR)
             self.tick(30)   # held: fires once
-            self.assertEqual(self.osk_events(), ["osk-toggle"] * n)
+            self.assertEqual(self.osk_events(), ["osk-start"] * n)
             press(self.svc, self.pad, ZL, False)
             press(self.svc, self.pad, ZL)   # needs both released first
-            self.assertEqual(self.osk_events(), ["osk-toggle"] * n)
+            self.assertEqual(self.osk_events(), ["osk-start"] * n)
             press(self.svc, self.pad, ZL, False)
             press(self.svc, self.pad, ZR, False)
         self.assertEqual(self.out.log, [])
@@ -243,7 +243,7 @@ class ServiceTests(unittest.TestCase):
         self.tick(20)
         press(self.svc, self.pad, ZR, False)
         self.tick(3)
-        self.assertEqual((self.osk_events(), self.out.log), (["osk-toggle"], []))
+        self.assertEqual((self.osk_events(), self.out.log), (["osk-start"], []))
         # a quick tap still clicks once
         press(self.svc, self.pad, ZL)
         self.tick()
@@ -265,13 +265,13 @@ class ServiceTests(unittest.TestCase):
         press(self.svc, self.pad, ZL)
         press(self.svc, self.pad, A)
         self.assertEqual({t for t, _ in self.out.log}, {"M:L", "K:30"})
-        self.assertEqual(self.osk_events(), ["osk-toggle"])
+        self.assertEqual(self.osk_events(), ["osk-start"])
 
     def test_analog_triggers_toggle_keyboard(self):
         self.use_pad([A, B], {0: 0.0, 1: 0.0, 2: -1.0, 5: -1.0})
         self.pad.axes.update({2: 0.9, 5: 0.9})
         self.tick(3)
-        self.assertEqual(self.osk_events(), ["osk-toggle"])
+        self.assertEqual(self.osk_events(), ["osk-start"])
 
     def test_right_stick_on_z_rz_is_not_a_trigger(self):
         self.use_pad([A, B], {0: 0.0, 1: 0.0, 2: 0.0, 5: 0.0})
@@ -300,7 +300,102 @@ class ServiceTests(unittest.TestCase):
         self.svc.update_settings({"osk_chord": True})
         self.tick()
         chord()
-        self.assertEqual(self.osk_events(), ["osk-toggle"])
+        self.assertEqual(self.osk_events(), ["osk-start"])
+
+    def show_osk(self):
+        self.svc.osk.wait(-1, True, 0, lambda: False)   # the keyboard process connects, visible
+        self.osk_seq = self.svc.osk.seq
+        self.tick()
+
+    def nav(self):
+        d = self.svc.osk.wait(self.osk_seq, True, 0, lambda: False)
+        self.osk_seq = d["seq"]
+        return d["events"]
+
+    def tap(self, dev, code):
+        press(self.svc, dev, code)
+        press(self.svc, dev, code, False)
+        self.tick()
+
+    def test_osk_steered_by_pad(self):
+        self.set_pad_output(A, "keyboard", [57])
+        self.set_pad_output(B, "mouse_left")
+        self.tick()
+        self.show_osk()
+        self.tap(self.pad, 0x220)   # d-pad in mouse mode
+        self.tap(self.pad, A)
+        self.assertEqual((self.nav(), self.out.log), (["up", "select"], []))
+        self.tap(self.pad, B)       # other outputs keep working
+        self.assertEqual((self.nav(), self.out.log), ([], [("M:L", True), ("M:L", False)]))
+        press(self.svc, self.pad, 0x221)   # held: repeats
+        self.tick(60)
+        press(self.svc, self.pad, 0x221, False)
+        got = self.nav()
+        self.assertEqual(set(got), {"down"})
+        self.assertIn(len(got), (3, 4))
+        # closing it with Space: the held button types nothing until pressed again
+        self.out.log.clear()
+        press(self.svc, self.pad, A)
+        self.svc.osk_state(False)
+        self.tick(3)
+        press(self.svc, self.pad, A, False)
+        self.tick()
+        self.assertEqual(self.out.log, [])
+        self.tap(self.pad, A)
+        self.assertEqual(self.out.log, [("K:57", True), ("K:57", False)])
+
+    def test_osk_confirm_button_without_space_mapping(self):
+        self.tick()
+        self.show_osk()
+        self.tap(self.pad, B)
+        self.tap(self.pad, A)
+        self.assertEqual(self.nav(), ["select"])
+
+    def test_osk_steered_by_keyboard(self):
+        self.kbd.key_codes = [29, 30, 57, 103]
+        self.tick()
+        press(self.svc, self.kbd, 30)
+        self.show_osk()
+        self.assertFalse(self.kbd.grabbed)   # waits until nothing is held
+        press(self.svc, self.kbd, 30, False)
+        self.tick()
+        self.assertEqual((self.kbd.grabbed, self.remote.grabbed), (True, False))
+        self.assertFalse(any(d["grabbed"] for d in self.svc.state()["key_devices"]))
+        self.tap(self.kbd, 103)
+        self.tap(self.kbd, 30)
+        press(self.svc, self.kbd, 57)
+        self.svc.osk_state(False)
+        self.tick()
+        self.assertTrue(self.kbd.grabbed)
+        press(self.svc, self.kbd, 57, False)
+        self.tick()
+        self.assertFalse(self.kbd.grabbed)
+        self.assertEqual((self.nav(), self.out.log), (["up", "select"], [("K:30", True), ("K:30", False)]))
+
+    def test_osk_gone_gives_keys_back(self):
+        self.kbd.key_codes = [57, 103]
+        self.show_osk()
+        self.assertTrue(self.kbd.grabbed)
+        self.clock.t += 10
+        self.tick()
+        self.assertFalse(self.kbd.grabbed)
+        self.assertFalse(self.svc.osk.showing())
+
+    def test_chord_toggles_running_osk_and_typing(self):
+        self.use_pad([A, B, ZL, ZR], {0: 0.0, 1: 0.0})
+        self.show_osk()
+        for want in ("hide", "show"):
+            press(self.svc, self.pad, ZL)
+            press(self.svc, self.pad, ZR)
+            self.assertEqual(self.nav(), [want])
+            press(self.svc, self.pad, ZL, False)
+            press(self.svc, self.pad, ZR, False)
+        self.assertEqual(self.osk_events(), [])
+        self.svc.osk_type([42, 30])
+        self.assertEqual(self.out.log, [("K:42", True), ("K:30", True), ("K:30", False), ("K:42", False)])
+        for bad in ([], [9999], "a", [True], None):
+            with self.assertRaises(ValueError):
+                self.svc.osk_type(bad)
 
     def test_stale_revision_rejected(self):
         d = self.svc.get_profile("pad")
