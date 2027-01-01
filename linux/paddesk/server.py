@@ -213,6 +213,17 @@ def make_handler(service):
                 if route == ("POST", "/api/media/fallback"):
                     service.media_fallback(int(body.get("code", 0)))
                     return self._send(200, {"ok": True})
+                if path.startswith("/api/osk/") and not is_loopback(self.client_address[0]):
+                    return self._send(403, {"error": "虚拟键盘只能在树莓派本机使用。"})
+                if route == ("GET", "/api/osk/wait"):
+                    return self._send(200, service.osk.wait(int(q.get("after", -1)), q.get("visible") == "1",
+                                                            min(25.0, float(q.get("timeout", 20))), lambda: service.stopping))
+                if route == ("POST", "/api/osk/state"):
+                    service.osk_state(body.get("visible") is True)
+                    return self._send(200, {"ok": True})
+                if route == ("POST", "/api/osk/key"):
+                    service.osk_type(body.get("keys"))
+                    return self._send(200, {"ok": True})
                 if route == ("POST", "/api/osk/failed"):
                     service.osk_failed()
                     return self._send(200, {"ok": True})

@@ -9,7 +9,8 @@ echo "==> 安装依赖 (python3-evdev)"
 apt-get update -qq || true
 apt-get install -y python3 python3-evdev
 apt-get install -y libglib2.0-bin playerctl || true  # gdbus / playerctl for play-pause
-apt-get install -y squeekboard || true              # on-screen keyboard for ZL+ZR (Wayland)
+# on-screen keyboard (ZL+ZR)
+apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 || true
 apt-get install -y v4l-utils || true                 # cec-ctl for projector power over HDMI-CEC
 if command -v fc-list >/dev/null && [ -z "$(fc-list :lang=zh 2>/dev/null | head -n1)" ]; then
   echo "==> 安装中文字体"
@@ -44,6 +45,7 @@ systemctl enable --now paddesk
 sleep 1
 
 # A session agent from before the update keeps running the old code: restart it in the same desktop session.
+pkill -f 'python3 -m paddesk osk' || true
 for pid in $(pgrep -f 'python3 -m paddesk agent' || true); do
   user=$(ps -o user:32= -p "$pid" | tr -d ' ')
   envfile=$(mktemp)

@@ -9,9 +9,10 @@ import time
 
 from . import __version__, keys
 from .cec import CecController, CecError, valid_device
-from .engine import CaptureDetector, InputEngine, TriggerChord
+from .engine import CaptureDetector, FrameResult, InputEngine, OutputEvent, TriggerChord
 from .model import (REMOTE_PROFILE_ID, InvalidProfile, Mapping, Profile, SequenceError, Snapshot, Source,
                     load_hog_config, parse_sequence)
+from .osklink import OskLink
 
 log = logging.getLogger("paddesk")
 FRAME = 1 / 125.0
@@ -25,7 +26,7 @@ CTRL = {29, 97}
 # running, these keys are handed to it and it drives media players over MPRIS on the session bus.
 BRIDGED = {164: "play-pause", 163: "next", 165: "previous", 166: "stop"}
 AGENT_TIMEOUT = 40.0
-OSK_TOGGLE = 0   # queued for the agent like a media key: show / hide the on-screen keyboard
+OSK_START = 0   # queued for the agent like a media key: start the on-screen keyboard
 ALT = {56, 100}
 
 
@@ -93,6 +94,7 @@ class Service:
         self.revs = {}
         self.engine = InputEngine()
         self.chord = TriggerChord()
+        self.osk = OskLink(clock)
         self.remote_engine = InputEngine()
         self.learn = None
         self.learn_result = None
@@ -143,6 +145,8 @@ class Service:
     def _apply_grabs(self):
         grabs = self.settings.get("grab", {})
         for t in self.devices.key_devices():
+            if t.path in self.osk.grabs:
+                continue   # held only while the on-screen keyboard is shown
             want = bool(grabs.get(t.id))
             if t.grabbed != want and not t.set_grab(want):
                 self.message = "无法独占 %s" % t.name
@@ -154,7 +158,7 @@ class Service:
     def _remote_snapshot(self):
         ids = set()
         for t in self.devices.key_devices():
-            for k in t.keys:
+            for k in t.keys - set(self.osk.nav_keys(t)):
                 ids.add("remote:%s:%d" % (t.id, k))
         return Snapshot(True, REMOTE_PROFILE_ID, self.remote_profile.device_name, remote=ids)
 
@@ -184,15 +188,34 @@ class Service:
 
     def _toggle_osk(self):
         """ZL + ZR: the keyboard lives in the desktop session, so the session agent shows / hides it."""
-        if self.agent_connected():
-            self.message = "ZL + ZR：切换虚拟键盘"
-            self._queue_agent(OSK_TOGGLE)
+        if self.osk.toggle():
+            self.message = "虚拟键盘已显示" if self.osk.visible else "虚拟键盘已隐藏"
+        elif self.agent_connected():
+            self.message = "正在打开虚拟键盘"
+            self._queue_agent(OSK_START)
         else:
             self.message = "虚拟键盘需要桌面助手：请登录桌面，或打开一次 PadDesk 配置窗口。"
 
     def osk_failed(self):
         with self.lock:
-            self.message = "无法打开虚拟键盘：需要 Wayland 桌面和 squeekboard（重新运行 install.sh 可安装）。"
+            self.message = "无法打开虚拟键盘：缺少组件，请重新运行 install.sh。"
+
+    def osk_state(self, visible):
+        with self.lock:
+            self.osk.visible = bool(visible)
+
+    def osk_type(self, codes):
+        """Taps the keys chosen on the on-screen keyboard (modifiers first)."""
+        if not isinstance(codes, list) or not 1 <= len(codes) <= 6 or any(
+                isinstance(c, bool) or c not in keys.NAMES_BY_CODE for c in codes):
+            raise ValueError("按键无效。")
+        with self.lock:
+            self._send_keys([(c, True) for c in codes] + [(c, False) for c in reversed(codes)])
+
+    def _send_keys(self, pairs):
+        r = FrameResult()
+        r.events = [OutputEvent("K:%d" % c, down) for c, down in pairs]
+        self._apply(r, bridge=False)
 
     def osk_chord(self):
         return self.settings.get("osk_chord", True) is not False
@@ -206,7 +229,7 @@ class Service:
                 if after < 0 or after > self.media_seq:
                     after = self.media_seq   # first call, or the service restarted: skip old presses
                 self.media_cond.wait_for(lambda: self.media_seq > after or self.stopping, timeout)
-                events = [{"seq": q, "code": c, "action": "osk-toggle" if c == OSK_TOGGLE else BRIDGED[c]} for q, c in self.media_events if q > after]
+                events = [{"seq": q, "code": c, "action": "osk-start" if c == OSK_START else BRIDGED[c]} for q, c in self.media_events if q > after]
                 return {"seq": self.media_seq, "events": events}
             finally:
                 self.agent_waiting -= 1
@@ -217,10 +240,7 @@ class Service:
         if code not in BRIDGED:
             raise ValueError("不是媒体键。")
         with self.lock:
-            from .engine import FrameResult, OutputEvent
-            r = FrameResult()
-            r.events = [OutputEvent("K:%d" % code, True), OutputEvent("K:%d" % code, False)]
-            self._apply(r, bridge=False)
+            self._send_keys([(code, True), (code, False)])
 
     def _cec_result(self, text):
         self.message = text
@@ -257,6 +277,9 @@ class Service:
         enabled = not self.paused and not self.busy(now)
         pad = self.active_pad()
         s = pad.snapshot() if pad else Snapshot(False)
+        steer = enabled and self.osk.showing()   # arrows and Space move the on-screen keyboard's highlight
+        if not partial:
+            self.osk.sync_grabs(self.devices.key_devices(), steer)
         if not remote_only:
             p, es = self.profile_for(pad), s
             if not enabled or pad is None or not self.osk_chord():
@@ -267,6 +290,8 @@ class Service:
                 es, fired = self.chord.filter(s, now, p)
                 if fired:
                     self._toggle_osk()
+            steer = steer and self.osk.visible   # the chord may just have hidden it
+            es = self.osk.take("pad", es, p, steer)
             r = self.engine.tick(es, now, p, enabled, partial)
             self.last_stick = (r.stick_x, r.stick_y, r.fine_x, r.fine_y)
             self._apply(r)
@@ -277,7 +302,9 @@ class Service:
         if not pad_only:
             rp = self.remote_profile
             ready = any(m.target != "none" for m in rp.mappings)
-            self._apply(self.remote_engine.tick(self._remote_snapshot(), now, rp, enabled and ready, partial))
+            rs = self.osk.take("remote", self._remote_snapshot(), rp, steer)
+            self._apply(self.remote_engine.tick(rs, now, rp, enabled and ready, partial))
+        self.osk.step(now, steer)
 
     # ---- event handling ------------------------------------------------------------------------
 
@@ -286,6 +313,11 @@ class Service:
         is_pad = t.kind == "gamepad"
         for ev in events:
             if ev.type == EV_KEY:
+                if not is_pad:
+                    steer = self.osk.showing() and not self.paused and not self.busy()
+                    passed = self.osk.key(t, ev.code, ev.value, steer)
+                    if passed:
+                        self._send_keys([passed])
                 if ev.value:
                     if ev.value == 1 and not is_pad:
                         self._key_down(t, ev.code)
@@ -353,6 +385,8 @@ class Service:
             self.stopping = True
             with self.media_cond:
                 self.media_cond.notify_all()
+            with self.osk.cond:
+                self.osk.cond.notify_all()
             self.output.release_all()
             self.output.close()
             self.devices.close()
@@ -406,7 +440,7 @@ class Service:
                 "learn_result": self.learn_result,
                 "pad": {"id": pad.id, "name": pad.name} if pad else None,
                 "pads": [{"id": t.id, "name": t.name} for t in sorted(self.devices.gamepads(), key=lambda t: t.path)],
-                "key_devices": [{"id": t.id, "name": t.name, "grabbed": t.grabbed} for t in sorted(self.devices.key_devices(), key=lambda t: t.name)],
+                "key_devices": [{"id": t.id, "name": t.name, "grabbed": t.grabbed and t.path not in self.osk.grabs} for t in sorted(self.devices.key_devices(), key=lambda t: t.name)],
                 "active": active, "stick": [round(v, 3) for v in self.last_stick],
                 "axes": {str(k): round(v, 3) for k, v in s.axes.items()},
                 "revs": {"pad": self.revs.get(pad.id, 0) if pad else 0, "remote": self.revs.get(REMOTE_PROFILE_ID, 0)},

@@ -5,7 +5,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -14,10 +13,11 @@ import urllib.request
 
 from .server import connect_address, parse_listen
 
-USAGE = """用法: paddesk [ui|status|pause|resume|toggle|agent|cec]
+USAGE = """用法: paddesk [ui|status|pause|resume|toggle|agent|osk|cec]
   ui       打开配置界面（默认）。关闭窗口后后台服务继续运行。
   agent    桌面会话助手：把播放 / 暂停、上一曲、下一曲交给媒体播放器，
            并响应 ZL+ZR 显示 / 隐藏虚拟键盘（随桌面自动启动）
+  osk      虚拟键盘（平时由 ZL+ZR 唤出，无需手动运行）
   status   显示服务状态
   pause    暂停输出      resume  恢复输出      toggle  切换暂停
   cec on|standby|toggle|status|init   通过 HDMI-CEC 控制投影仪 / 电视
@@ -77,63 +77,25 @@ def media_action(action):
     return bool(r and r.returncode == 0)
 
 
-# ---- session agent: on-screen keyboard (squeekboard) ---------------------------------------------
+# ---- session agent: on-screen keyboard -----------------------------------------------------------
 
-OSK = ["--dest", "sm.puri.OSK0", "--object-path", "/sm/puri/OSK0", "--method"]
 _osk_process = None
 
 
-def _osk_visible():
-    """True / False, or None when no on-screen keyboard is running."""
-    r = _run(["gdbus", "call", "--session"] + OSK + ["org.freedesktop.DBus.Properties.Get", "sm.puri.OSK0", "Visible"])
-    return "true" in r.stdout if r and r.returncode == 0 else None
-
-
-def _osk_show(on):
-    r = _run(["gdbus", "call", "--session"] + OSK + ["sm.puri.OSK0.SetVisible", "true" if on else "false"])
-    return bool(r and r.returncode == 0)
-
-
-def osk_toggle():
-    """Shows or hides squeekboard. Raspberry Pi OS only runs it when a touchscreen is present, so start it
-    when needed; a keyboard started here is closed again on hide, so it never pops up by itself later."""
+def start_osk():
+    """Starts the on-screen keyboard (it shows itself, then stays resident). False when it cannot run here."""
     global _osk_process
-    if _osk_process is not None and _osk_process.poll() is not None:
-        _osk_process = None
-    visible = _osk_visible()
-    if visible is not None:
-        if visible and _osk_process is not None:
-            return _osk_stop()
-        return _osk_show(not visible)
-    if _osk_process is not None:
-        _osk_stop()
-    exe = shutil.which("sbout") or shutil.which("squeekboard")   # sbout: Pi OS wrapper, picks the configured screen
-    if not exe:
-        return False
+    if _osk_process is not None and _osk_process.poll() is None:
+        return True
     try:
-        _osk_process = subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL, start_new_session=True)
+        _osk_process = subprocess.Popen([sys.executable, "-m", "paddesk", "osk"], stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _osk_process.wait(1.5)
+    except subprocess.TimeoutExpired:
+        return True
     except OSError:
-        return False
-    for _ in range(50):
-        if _osk_process.poll() is not None:
-            break
-        if _osk_visible() is not None:
-            return _osk_show(True)
-        time.sleep(0.1)
-    _osk_stop()
-    return False
-
-
-def _osk_stop():
-    global _osk_process
-    proc, _osk_process = _osk_process, None
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)   # the wrapper and squeekboard share the process group
-        proc.wait(3)
-    except (OSError, subprocess.SubprocessError):
         pass
-    return True
+    return False
 
 
 def agent():
@@ -154,8 +116,8 @@ def agent():
             continue
         after = d.get("seq", after)
         for ev in d.get("events", []):
-            if ev.get("action") == "osk-toggle":
-                if not osk_toggle():
+            if ev.get("action") == "osk-start":
+                if not start_osk():
                     try:
                         call("POST", "/api/osk/failed")
                     except (urllib.error.URLError, OSError):
@@ -209,6 +171,9 @@ def main(argv=None):
             return open_ui()
         if cmd == "agent":
             return agent()
+        if cmd == "osk":
+            from .osk import run
+            return run(call)
         if cmd == "status":
             s = call("GET", "/api/state")
             print("状态: %s" % s["status"])
