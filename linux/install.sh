@@ -9,6 +9,7 @@ echo "==> 安装依赖 (python3-evdev)"
 apt-get update -qq || true
 apt-get install -y python3 python3-evdev
 apt-get install -y libglib2.0-bin playerctl || true  # gdbus / playerctl for play-pause
+apt-get install -y squeekboard || true              # on-screen keyboard for ZL+ZR (Wayland)
 apt-get install -y v4l-utils || true                 # cec-ctl for projector power over HDMI-CEC
 if command -v fc-list >/dev/null && [ -z "$(fc-list :lang=zh 2>/dev/null | head -n1)" ]; then
   echo "==> 安装中文字体"
@@ -41,6 +42,21 @@ install -m 0644 "$HERE/packaging/paddesk.service" /etc/systemd/system/paddesk.se
 systemctl daemon-reload
 systemctl enable --now paddesk
 sleep 1
+
+# A session agent from before the update keeps running the old code: restart it in the same desktop session.
+for pid in $(pgrep -f 'python3 -m paddesk agent' || true); do
+  user=$(ps -o user:32= -p "$pid" | tr -d ' ')
+  envfile=$(mktemp)
+  if [ -n "$user" ] && cat "/proc/$pid/environ" > "$envfile" 2>/dev/null && [ -s "$envfile" ]; then
+    echo "==> 重启 $user 的桌面助手"
+    kill "$pid" 2>/dev/null || true
+    sleep 1
+    setsid runuser -u "$user" -- xargs -0 sh -c 'exec env -i "$@" /usr/local/bin/paddesk agent' sh \
+      < "$envfile" > /dev/null 2>&1 &
+    sleep 1
+  fi
+  rm -f "$envfile"
+done
 if systemctl is-active --quiet paddesk; then
   echo
   echo "PadDesk 已安装并在后台运行（开机自启）。"
