@@ -217,6 +217,82 @@ class InputEngine:
         return result
 
 
+class TriggerChord:
+    """Detects ZL + ZR (L2 + R2) pressed together, which toggles the on-screen keyboard.
+
+    Sits in front of the engine. With outputs mapped on either trigger, a press is held back for WINDOW
+    seconds so the chord does not also send them, and only a press within that window counts as
+    "together" (holding one while using the other keeps working). Without outputs any overlap counts."""
+
+    WINDOW = 0.08
+    SIDES = ((keys.BTN["TL2"], (keys.ABS["Z"], keys.ABS["BRAKE"])),
+             (keys.BTN["TR2"], (keys.ABS["RZ"], keys.ABS["GAS"])))
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.ready = False            # both triggers must be seen released first
+        self.fired = False            # chord done: swallow both until both are released
+        self.since = [None, None]     # when a held-back press started
+        self.down = [False, False]
+        self.others = set()
+
+    @staticmethod
+    def _analog(p, axes):
+        """Trigger-like axes: resting at the low end. On some pads the same codes are the right stick."""
+        taken = p.stick_axes()
+        return [m for m in p.mappings if m.input.kind == "axis" and m.input.code in axes and m.input.code not in taken
+                and m.input.direction > 0 and m.input.rest < -0.7]
+
+    def filter(self, s, now, p):
+        """Returns (snapshot for the engine, True when the chord was just pressed)."""
+        analog = [self._analog(p, axes) for _, axes in self.SIDES]
+        down = [key in s.keys or any(m.input.active(s) for m in analog[i]) for i, (key, _) in enumerate(self.SIDES)]
+        own = {"key:%d" % key for key, _ in self.SIDES} | {m.input.id for ms in analog for m in ms}
+        mapped = any(m.target != "none" and m.input.id in own for m in p.mappings)
+        others = {"key:%d" % k for k in s.keys} | {m.input.id for m in p.mappings if m.target != "none" and m.input.active(s)}
+        others -= own
+        interrupted, self.others = bool(others - self.others), others
+        was, self.down = self.down, down
+        if not self.ready or self.fired:
+            if not any(down):
+                self.ready, self.fired = True, False
+            return (self._mask(s, analog, (True, True)) if self.fired else s), False
+        tapped = [False, False]
+        for i in (0, 1):
+            if down[i] and not was[i]:
+                self.since[i] = now
+        if all(down) and (not mapped or None not in self.since):
+            self.fired, self.since = True, [None, None]
+            return self._mask(s, analog, (True, True)), True
+        for i in (0, 1):
+            if self.since[i] is None:
+                continue
+            if not down[i]:           # released within the window: still deliver the tap
+                self.since[i], tapped[i] = None, True
+            elif not mapped or interrupted or now - self.since[i] >= self.WINDOW or down[1 - i]:
+                self.since[i] = None
+        out = self._mask(s, analog, [t is not None for t in self.since])
+        if mapped and any(tapped):
+            out = out.clone()
+            for i in (0, 1):
+                if tapped[i]:
+                    out.keys.add(self.SIDES[i][0])
+                    out.axes.update((m.input.code, 1.0) for m in analog[i])
+        return out, False
+
+    def _mask(self, s, analog, hide):
+        if not any(hide):
+            return s
+        s = s.clone()
+        for i in (0, 1):
+            if hide[i]:
+                s.keys.discard(self.SIDES[i][0])
+                s.axes.update((m.input.code, m.input.rest) for m in analog[i] if m.input.code in s.axes)
+        return s
+
+
 class CaptureDetector:
     """Finds the first gamepad input pressed after everything was released (按键定位 / learning)."""
 

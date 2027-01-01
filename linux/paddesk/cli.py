@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -15,7 +16,8 @@ from .server import connect_address, parse_listen
 
 USAGE = """用法: paddesk [ui|status|pause|resume|toggle|agent|cec]
   ui       打开配置界面（默认）。关闭窗口后后台服务继续运行。
-  agent    桌面会话助手：把播放 / 暂停、上一曲、下一曲交给媒体播放器（随桌面自动启动）
+  agent    桌面会话助手：把播放 / 暂停、上一曲、下一曲交给媒体播放器，
+           并响应 ZL+ZR 显示 / 隐藏虚拟键盘（随桌面自动启动）
   status   显示服务状态
   pause    暂停输出      resume  恢复输出      toggle  切换暂停
   cec on|standby|toggle|status|init   通过 HDMI-CEC 控制投影仪 / 电视
@@ -75,6 +77,65 @@ def media_action(action):
     return bool(r and r.returncode == 0)
 
 
+# ---- session agent: on-screen keyboard (squeekboard) ---------------------------------------------
+
+OSK = ["--dest", "sm.puri.OSK0", "--object-path", "/sm/puri/OSK0", "--method"]
+_osk_process = None
+
+
+def _osk_visible():
+    """True / False, or None when no on-screen keyboard is running."""
+    r = _run(["gdbus", "call", "--session"] + OSK + ["org.freedesktop.DBus.Properties.Get", "sm.puri.OSK0", "Visible"])
+    return "true" in r.stdout if r and r.returncode == 0 else None
+
+
+def _osk_show(on):
+    r = _run(["gdbus", "call", "--session"] + OSK + ["sm.puri.OSK0.SetVisible", "true" if on else "false"])
+    return bool(r and r.returncode == 0)
+
+
+def osk_toggle():
+    """Shows or hides squeekboard. Raspberry Pi OS only runs it when a touchscreen is present, so start it
+    when needed; a keyboard started here is closed again on hide, so it never pops up by itself later."""
+    global _osk_process
+    if _osk_process is not None and _osk_process.poll() is not None:
+        _osk_process = None
+    visible = _osk_visible()
+    if visible is not None:
+        if visible and _osk_process is not None:
+            return _osk_stop()
+        return _osk_show(not visible)
+    if _osk_process is not None:
+        _osk_stop()
+    exe = shutil.which("sbout") or shutil.which("squeekboard")   # sbout: Pi OS wrapper, picks the configured screen
+    if not exe:
+        return False
+    try:
+        _osk_process = subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return False
+    for _ in range(50):
+        if _osk_process.poll() is not None:
+            break
+        if _osk_visible() is not None:
+            return _osk_show(True)
+        time.sleep(0.1)
+    _osk_stop()
+    return False
+
+
+def _osk_stop():
+    global _osk_process
+    proc, _osk_process = _osk_process, None
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)   # the wrapper and squeekboard share the process group
+        proc.wait(3)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return True
+
+
 def agent():
     runtime = os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache")
     os.makedirs(runtime, exist_ok=True)
@@ -93,7 +154,13 @@ def agent():
             continue
         after = d.get("seq", after)
         for ev in d.get("events", []):
-            if ev.get("action") in MPRIS_METHODS and not media_action(ev["action"]):
+            if ev.get("action") == "osk-toggle":
+                if not osk_toggle():
+                    try:
+                        call("POST", "/api/osk/failed")
+                    except (urllib.error.URLError, OSError):
+                        pass
+            elif ev.get("action") in MPRIS_METHODS and not media_action(ev["action"]):
                 try:
                     call("POST", "/api/media/fallback", {"code": ev["code"]})
                 except (urllib.error.URLError, OSError):

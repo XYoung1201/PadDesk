@@ -9,7 +9,7 @@ import time
 
 from . import __version__, keys
 from .cec import CecController, CecError, valid_device
-from .engine import CaptureDetector, InputEngine
+from .engine import CaptureDetector, InputEngine, TriggerChord
 from .model import (REMOTE_PROFILE_ID, InvalidProfile, Mapping, Profile, SequenceError, Snapshot, Source,
                     load_hog_config, parse_sequence)
 
@@ -25,6 +25,7 @@ CTRL = {29, 97}
 # running, these keys are handed to it and it drives media players over MPRIS on the session bus.
 BRIDGED = {164: "play-pause", 163: "next", 165: "previous", 166: "stop"}
 AGENT_TIMEOUT = 40.0
+OSK_TOGGLE = 0   # queued for the agent like a media key: show / hide the on-screen keyboard
 ALT = {56, 100}
 
 
@@ -91,6 +92,7 @@ class Service:
         self.profiles = {}
         self.revs = {}
         self.engine = InputEngine()
+        self.chord = TriggerChord()
         self.remote_engine = InputEngine()
         self.learn = None
         self.learn_result = None
@@ -169,13 +171,31 @@ class Service:
             code = int(ev.token[2:]) if ev.token.startswith("K:") else 0
             if code in BRIDGED:
                 if ev.down:
-                    with self.media_cond:
-                        self.media_seq += 1
-                        self.media_events = (self.media_events + [(self.media_seq, code)])[-32:]
-                        self.media_cond.notify_all()
+                    self._queue_agent(code)
             else:
                 kept.append(ev)
         result.events = kept
+
+    def _queue_agent(self, code):
+        with self.media_cond:
+            self.media_seq += 1
+            self.media_events = (self.media_events + [(self.media_seq, code)])[-32:]
+            self.media_cond.notify_all()
+
+    def _toggle_osk(self):
+        """ZL + ZR: the keyboard lives in the desktop session, so the session agent shows / hides it."""
+        if self.agent_connected():
+            self.message = "ZL + ZR：切换虚拟键盘"
+            self._queue_agent(OSK_TOGGLE)
+        else:
+            self.message = "虚拟键盘需要桌面助手：请登录桌面，或打开一次 PadDesk 配置窗口。"
+
+    def osk_failed(self):
+        with self.lock:
+            self.message = "无法打开虚拟键盘：需要 Wayland 桌面和 squeekboard（重新运行 install.sh 可安装）。"
+
+    def osk_chord(self):
+        return self.settings.get("osk_chord", True) is not False
 
     def media_wait(self, after, timeout=20.0):
         """Long poll used by the session agent. Returns media actions newer than `after`."""
@@ -186,7 +206,7 @@ class Service:
                 if after < 0 or after > self.media_seq:
                     after = self.media_seq   # first call, or the service restarted: skip old presses
                 self.media_cond.wait_for(lambda: self.media_seq > after or self.stopping, timeout)
-                events = [{"seq": q, "code": c, "action": BRIDGED[c]} for q, c in self.media_events if q > after]
+                events = [{"seq": q, "code": c, "action": "osk-toggle" if c == OSK_TOGGLE else BRIDGED[c]} for q, c in self.media_events if q > after]
                 return {"seq": self.media_seq, "events": events}
             finally:
                 self.agent_waiting -= 1
@@ -226,6 +246,7 @@ class Service:
     def _reset_engines(self):
         self.output.release_all()
         self.engine = InputEngine()
+        self.chord.reset()
         self.remote_engine = InputEngine()
 
     def frame(self, partial=False, pad_only=False, remote_only=False):
@@ -237,7 +258,16 @@ class Service:
         pad = self.active_pad()
         s = pad.snapshot() if pad else Snapshot(False)
         if not remote_only:
-            r = self.engine.tick(s, now, self.profile_for(pad), enabled, partial)
+            p, es = self.profile_for(pad), s
+            if not enabled or pad is None or not self.osk_chord():
+                self.chord.reset()
+            else:
+                if self.engine.device != s.device_id:
+                    self.chord.reset()
+                es, fired = self.chord.filter(s, now, p)
+                if fired:
+                    self._toggle_osk()
+            r = self.engine.tick(es, now, p, enabled, partial)
             self.last_stick = (r.stick_x, r.stick_y, r.fine_x, r.fine_y)
             self._apply(r)
             if self.learn and self.learn["scope"] == "pad" and pad is not None:
@@ -512,7 +542,7 @@ class Service:
     def get_settings(self):
         with self.lock:
             return {"hog_config": self.settings.get("hog_config", ""), "grab": dict(self.settings.get("grab", {})),
-                    "cec_device": self.cec.device, "lan_access": self.lan_access()}
+                    "cec_device": self.cec.device, "lan_access": self.lan_access(), "osk_chord": self.osk_chord()}
 
     def lan_access(self):
         """Whether other machines on the home network may open the configuration UI (default on)."""
@@ -532,6 +562,8 @@ class Service:
                 self.settings["cec_device"] = dev
             if "lan_access" in data:
                 self.settings["lan_access"] = bool(data["lan_access"])
+            if "osk_chord" in data:
+                self.settings["osk_chord"] = bool(data["osk_chord"])
             if "grab" in data and isinstance(data["grab"], dict):
                 self.settings["grab"] = {str(k): True for k, v in data["grab"].items() if v}
             self.store.save_settings(self.settings)

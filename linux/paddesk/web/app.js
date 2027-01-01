@@ -567,7 +567,12 @@ async function init() {
   $("#cecStandby").onclick = () => cecDo("standby", "正在待机");
   $("#cecQuery").onclick = () => cecDo("status", "正在查询");
   try { S.keys = await api("GET", "/api/keys"); S.settings = await api("GET", "/api/settings"); } catch (e) { /* service down: poll reports it */ }
-  if (S.settings) { $("#hogPath").value = S.settings.hog_config; $("#cecDevice").value = S.settings.cec_device || "/dev/cec1"; renderLan(); }
+  if (S.settings) { $("#hogPath").value = S.settings.hog_config; $("#cecDevice").value = S.settings.cec_device || "/dev/cec1"; $("#oskChord").checked = S.settings.osk_chord; renderLan(); }
+  $("#oskChord").onchange = async e => {
+    try { S.settings = await api("POST", "/api/settings", { osk_chord: e.target.checked }); footer(S.settings.osk_chord ? "已启用 ZL+ZR 虚拟键盘" : "已关闭 ZL+ZR 虚拟键盘"); }
+    catch (err) { footer(err.message); }
+    e.target.checked = S.settings.osk_chord;
+  };
   $("#lanAccess").onchange = async e => {
     try { S.settings = await api("POST", "/api/settings", { lan_access: e.target.checked }); footer(S.settings.lan_access ? "已允许局域网访问" : "已关闭局域网访问"); }
     catch (err) { footer(err.message); }

@@ -130,6 +130,9 @@
         <div class="row"><input id="cecDevice" placeholder="/dev/cec1"><button id="cecSave" class="ghost">保存</button></div>
         <div class="row"><button id="cecOn" class="ghost">开机</button><button id="cecStandby" class="ghost">待机</button><button id="cecQuery" class="ghost">查询状态</button></div>
         <p id="cecInfo" class="muted"></p>
+        <h3>虚拟键盘</h3>
+        <p class="muted">同时按下 <kbd>ZL</kbd>+<kbd>ZR</kbd>（L2+R2 / LT+RT）显示屏幕键盘，再同时按下则隐藏。如果这两个键设了输出，需要几乎同时按下（80 毫秒内），它们各自的输出也会晚最多 80 毫秒。</p>
+        <label class="check"><input type="checkbox" id="oskChord"> 用 ZL+ZR 显示 / 隐藏虚拟键盘</label>
         <h3>局域网访问</h3>
         <p class="muted">同一 Wi-Fi / 路由器下的手机或电脑，用浏览器打开下面的地址即可配置映射，功能和本窗口相同。只接受家庭局域网（10.x、172.16–31.x、192.168.x）的设备，没有密码，请勿把端口映射到公网。</p>
         <label class="check"><input type="checkbox" id="lanAccess"> 允许局域网内其他设备打开配置页</label>

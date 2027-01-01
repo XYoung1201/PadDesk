@@ -15,7 +15,7 @@ from paddesk.output import RecordingOutput  # noqa: E402
 from paddesk.service import Service  # noqa: E402
 
 Ev = namedtuple("Ev", "type code value")
-A, B = 0x130, 0x131
+A, B, ZL, ZR = 0x130, 0x131, 0x138, 0x139
 
 
 class FakeTracked:
@@ -204,6 +204,103 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.out.log[n:], [("K:164", True), ("K:164", False)])
         self.clock.t += 60
         self.assertFalse(self.svc.agent_connected())
+
+    def osk_events(self, after=0):
+        return [e["action"] for e in self.svc.media_wait(after, timeout=0)["events"]]
+
+    def use_pad(self, codes, axes):
+        self.pad.key_codes, self.pad.axes = codes, axes
+        self.svc.media_wait(-1, timeout=0)  # the session agent is connected
+        self.tick()
+
+    def test_zl_zr_toggles_keyboard(self):
+        self.use_pad([A, B, ZL, ZR], {0: 0.0, 1: 0.0})
+        for n in (1, 2):
+            press(self.svc, self.pad, ZL)
+            self.tick(30)   # nothing mapped on them: any overlap counts
+            press(self.svc, self.pad, ZR)
+            self.tick(30)   # held: fires once
+            self.assertEqual(self.osk_events(), ["osk-toggle"] * n)
+            press(self.svc, self.pad, ZL, False)
+            press(self.svc, self.pad, ZL)   # needs both released first
+            self.assertEqual(self.osk_events(), ["osk-toggle"] * n)
+            press(self.svc, self.pad, ZL, False)
+            press(self.svc, self.pad, ZR, False)
+        self.assertEqual(self.out.log, [])
+
+    def test_zl_zr_with_outputs(self):
+        self.use_pad([A, B, ZL, ZR], {0: 0.0, 1: 0.0})
+        self.set_pad_output(ZL, "mouse_left")
+        self.set_pad_output(ZR, "mouse_right")
+        self.set_pad_output(A, "keyboard", [30])
+        self.tick()
+        # together: toggles and sends neither click
+        press(self.svc, self.pad, ZL)
+        self.tick(3)
+        press(self.svc, self.pad, ZR)
+        self.tick(20)
+        press(self.svc, self.pad, ZL, False)
+        self.tick(20)
+        press(self.svc, self.pad, ZR, False)
+        self.tick(3)
+        self.assertEqual((self.osk_events(), self.out.log), (["osk-toggle"], []))
+        # a quick tap still clicks once
+        press(self.svc, self.pad, ZL)
+        self.tick()
+        press(self.svc, self.pad, ZL, False)
+        self.tick(3)
+        self.assertEqual(self.out.log, [("M:L", True), ("M:L", False)])
+        # held alone, then the other much later: two ordinary outputs, no toggle
+        self.out.log.clear()
+        press(self.svc, self.pad, ZL)
+        self.tick(10)
+        self.assertEqual(self.out.log, [("M:L", True)])
+        press(self.svc, self.pad, ZR)
+        self.assertEqual(self.out.log, [("M:L", True), ("M:R", True)])
+        press(self.svc, self.pad, ZR, False)
+        press(self.svc, self.pad, ZL, False)
+        # another key right after ZL: ZL goes first
+        self.tick()
+        self.out.log.clear()
+        press(self.svc, self.pad, ZL)
+        press(self.svc, self.pad, A)
+        self.assertEqual({t for t, _ in self.out.log}, {"M:L", "K:30"})
+        self.assertEqual(self.osk_events(), ["osk-toggle"])
+
+    def test_analog_triggers_toggle_keyboard(self):
+        self.use_pad([A, B], {0: 0.0, 1: 0.0, 2: -1.0, 5: -1.0})
+        self.pad.axes.update({2: 0.9, 5: 0.9})
+        self.tick(3)
+        self.assertEqual(self.osk_events(), ["osk-toggle"])
+
+    def test_right_stick_on_z_rz_is_not_a_trigger(self):
+        self.use_pad([A, B], {0: 0.0, 1: 0.0, 2: 0.0, 5: 0.0})
+        self.pad.axes.update({2: 1.0, 5: 1.0})
+        self.tick(3)
+        self.assertEqual(self.osk_events(), [])
+
+    def test_keyboard_chord_off_paused_or_without_agent(self):
+        self.pad.key_codes = [A, B, ZL, ZR]
+        self.tick()
+
+        def chord():
+            for down in (True, False):
+                press(self.svc, self.pad, ZL, down)
+                press(self.svc, self.pad, ZR, down)
+            self.tick(2)
+        chord()
+        self.assertIn("桌面助手", self.svc.message)
+        self.svc.media_wait(-1, timeout=0)
+        self.svc.set_paused(True)
+        chord()
+        self.svc.set_paused(False)
+        self.assertFalse(self.svc.update_settings({"osk_chord": False})["osk_chord"])
+        chord()
+        self.assertEqual(self.osk_events(), [])
+        self.svc.update_settings({"osk_chord": True})
+        self.tick()
+        chord()
+        self.assertEqual(self.osk_events(), ["osk-toggle"])
 
     def test_stale_revision_rejected(self):
         d = self.svc.get_profile("pad")

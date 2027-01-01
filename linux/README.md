@@ -54,6 +54,8 @@ journalctl -u paddesk -f    # 服务日志
 
 **播放／暂停、上一曲、下一曲**：树莓派桌面（labwc／Wayfire）只处理音量键，不会把播放键转给播放器。因此安装时会在桌面自动启动 `paddesk agent`，它通过 MPRIS（`playerctl` 或 `gdbus`）直接控制正在播放的程序（Chromium 里的网页视频、VLC、mpv 等）；没有播放器时仍按普通按键发送。
 
+**虚拟键盘（ZL+ZR）**：同时按下 ZL 和 ZR（其他手柄为 L2+R2／LT+RT）显示屏幕键盘，再同时按下则隐藏，可用摇杆移动鼠标点按输入。使用 Raspberry Pi OS 自带的 `squeekboard`（安装脚本会补装），由桌面中的 `paddesk agent` 控制，需要 Wayland 桌面（labwc／Wayfire）。没有触摸屏时系统默认不启动它，PadDesk 会在第一次按下时启动、隐藏时关闭。如果 ZL 或 ZR 设了输出，两键需在 80 毫秒内一起按下才算组合键，此时不会触发各自的输出；单独按仍正常，只是最多晚 80 毫秒。可在“设置 → 虚拟键盘”中关闭。
+
 **投影仪开机／待机（HDMI-CEC）**：把任意手柄键或遥控键的输出设为“投影仪 / 电视（HDMI-CEC）”，可选开机、待机、开关切换（先查询电源状态再决定）。默认使用 `/dev/cec1`（树莓派 5 的 HDMI1），可在“设置 → 投影仪 · HDMI-CEC”中改为 `/dev/cec0`，那里也能直接测试开机、待机和查询状态。服务启动时会执行一次 `cec-ctl --playback` 把树莓派注册为播放设备（每次重启后都需要），之后发送 Image View On / Standby 给逻辑地址 0 的显示设备；若适配器失去配置会自动重新注册。需要 `v4l-utils`（安装脚本会装），服务用户加入 `video` 组以访问 `/dev/cec*`。
 
 配置保存在 `/var/lib/paddesk/profiles/`，每个手柄一个文件（按 USB VID:PID 和名称区分），遥控外设统一保存在 `remotes.json`。
