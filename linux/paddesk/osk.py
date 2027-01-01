@@ -134,18 +134,75 @@ def _rounded(cr, x, y, w, h, r):
     cr.close_path()
 
 
+class Motion:
+    """Where the highlight is while it travels to the focused key. Taps ease out; while a direction is held
+    the speed is constant and matched to the repeat rate, so steps join into one movement."""
+
+    TAP, HELD_GAP = 0.09, 0.2
+
+    def __init__(self):
+        self.old = self.target = None
+        self.start = self.last = -1e9
+        self.duration, self.held = self.TAP, False
+
+    def go(self, old, target, now):
+        gap, self.last = now - self.last, now
+        self.held = gap < self.HELD_GAP
+        self.duration = max(0.04, gap * 1.15) if self.held else self.TAP   # a little longer than one step: no stops
+        self.old, self.target, self.start = old, target, now
+
+    def stop(self):
+        self.old = None
+
+    def at(self, now):
+        """The rectangle at this time, or None when the highlight rests on its key."""
+        if self.old is None:
+            return None
+        t = max(0.0, (now - self.start) / self.duration)
+        if t >= 1:
+            self.old = None
+            return None
+        if not self.held:
+            t = 1 - (1 - t) ** 3
+        return tuple(a + (b - a) * t for a, b in zip(self.old, self.target))
+
+
 def draw(cr, width, height, board, ring=None, pressed=None):
-    """ring: animated highlight rectangle (defaults to the focused key); pressed: key shown pushed down."""
-    import gi
-    gi.require_version("Pango", "1.0")
-    gi.require_version("PangoCairo", "1.0")
-    from gi.repository import Pango, PangoCairo
+    """The whole keyboard. ring: travelling highlight rectangle (default: the focused key);
+    pressed: key shown pushed down."""
+    draw_keys(cr, width, height, board)
+    draw_focus(cr, width, height, board, ring, pressed)
+
+
+def draw_keys(cr, width, height, board):
+    """Everything but the highlight. Slow (text layout for every key), so the window caches it."""
     geo = Geometry(width, height)
     cr.set_source_rgb(*BG)
     cr.paint()
     cr.set_source_rgb(*EDGE)
     cr.rectangle(0, 0, width, 1)
     cr.fill()
+    for row in board.rows:
+        for k in row:
+            _face(cr, geo, board, k, *geo.rect(k))
+
+
+def draw_focus(cr, width, height, board, ring=None, pressed=None):
+    geo = Geometry(width, height)
+    f = board.focus
+    x, y, w, h = ring or geo.rect(f)
+    grow = geo.unit_h * 0.045
+    _rounded(cr, x - grow, y - grow + geo.unit_h * 0.05, w + 2 * grow, h + 2 * grow, geo.unit_h * 0.19)
+    cr.set_source_rgba(0.1, 0.05, 0.03, 0.28)
+    cr.fill()
+    _face(cr, geo, board, f, x - grow, y - grow, w + 2 * grow, h + 2 * grow, hot=True, pushed=f is pressed)
+
+
+def _face(cr, geo, board, k, x, y, w, h, hot=False, pushed=False):
+    import gi
+    gi.require_version("Pango", "1.0")
+    gi.require_version("PangoCairo", "1.0")
+    from gi.repository import Pango, PangoCairo
     radius = geo.unit_h * 0.15
 
     def text(s, x, y, w, h, size, color, bold=False):
@@ -160,38 +217,26 @@ def draw(cr, width, height, board, ring=None, pressed=None):
         cr.move_to(x + (w - tw) / 2, y + (h - th) / 2)
         PangoCairo.show_layout(cr, lay)
 
-    def face(k, x, y, w, h, hot):
-        down = geo.unit_h * 0.03 if k is pressed else 0
-        state = board.mods.get(k.code)
-        if not hot:
-            _rounded(cr, x, y + geo.unit_h * 0.03, w, h, radius)
-            cr.set_source_rgb(*LIP)
-            cr.fill()
-        _rounded(cr, x, y + down, w, h, radius)
-        cr.set_source_rgb(*(RED if hot else INK if state else FACE2 if k.special else FACE))
+    down = geo.unit_h * 0.03 if pushed else 0
+    state = board.mods.get(k.code)
+    if not hot:
+        _rounded(cr, x, y + geo.unit_h * 0.03, w, h, radius)
+        cr.set_source_rgb(*LIP)
         cr.fill()
-        ink = (1, 1, 1) if hot or state else INK
-        big = geo.unit_h * (0.30 if k.special and len(k.label) > 1 or k.code == SPACE else 0.40)
-        text(board.text(k), x, y + down, w, h, big, ink, hot or not k.special)
-        if k.shifted and not k.label.isalpha():   # the other symbol, small in the corner
-            other = k.label if SHIFT in board.mods else k.shifted
-            text(other, x + w * 0.66, y + down + h * 0.04, w * 0.3, h * 0.34, geo.unit_h * 0.2,
-                 (1, 0.86, 0.81) if hot else SOFT)
-        if state == "lock":   # bar under a locked modifier
-            cr.set_source_rgb(1, 1, 1)
-            cr.rectangle(x + w * 0.3, y + down + h * 0.82, w * 0.4, max(2, h * 0.045))
-            cr.fill()
-
-    for row in board.rows:
-        for k in row:
-            face(k, *geo.rect(k), hot=False)
-    f = board.focus
-    x, y, w, h = ring or geo.rect(f)
-    grow = geo.unit_h * 0.045
-    _rounded(cr, x - grow, y - grow + geo.unit_h * 0.05, w + 2 * grow, h + 2 * grow, radius * 1.25)
-    cr.set_source_rgba(0.1, 0.05, 0.03, 0.28)
+    _rounded(cr, x, y + down, w, h, radius)
+    cr.set_source_rgb(*(RED if hot else INK if state else FACE2 if k.special else FACE))
     cr.fill()
-    face(f, x - grow, y - grow, w + 2 * grow, h + 2 * grow, hot=True)
+    ink = (1, 1, 1) if hot or state else INK
+    big = geo.unit_h * (0.30 if k.special and len(k.label) > 1 or k.code == SPACE else 0.40)
+    text(board.text(k), x, y + down, w, h, big, ink, hot or not k.special)
+    if k.shifted and not k.label.isalpha():   # the other symbol, small in the corner
+        other = k.label if SHIFT in board.mods else k.shifted
+        text(other, x + w * 0.66, y + down + h * 0.04, w * 0.3, h * 0.34, geo.unit_h * 0.2,
+             (1, 0.86, 0.81) if hot else SOFT)
+    if state == "lock":   # bar under a locked modifier
+        cr.set_source_rgb(1, 1, 1)
+        cr.rectangle(x + w * 0.3, y + down + h * 0.82, w * 0.4, max(2, h * 0.045))
+        cr.fill()
 
 
 # ---- window --------------------------------------------------------------------------------------
@@ -199,6 +244,7 @@ def draw(cr, width, height, board, ring=None, pressed=None):
 def run(call):
     """call(method, path, body=None, timeout=...) talks to the service. Returns an exit code."""
     try:
+        import cairo
         import gi
         gi.require_version("Gtk", "3.0")
         gi.require_version("Gdk", "3.0")
@@ -219,7 +265,8 @@ def run(call):
 
     board = Board()
     outbox = queue.Queue()
-    state = {"visible": True, "ring": None, "anim": None, "pressed": None}
+    state = {"visible": True, "ring": None, "tick": 0, "pressed": None, "cache": None, "cached": None}
+    motion = Motion()
 
     win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL if layered else Gtk.WindowType.POPUP)
     win.set_title("PadDesk 虚拟键盘")
@@ -254,22 +301,36 @@ def run(call):
     def geometry():
         return Geometry(area.get_allocated_width(), area.get_allocated_height())
 
-    def slide(old):
-        """Moves the highlight from the old rectangle to the focused key in about 90 ms."""
-        start = time.monotonic()
-        target = geometry().rect(board.focus)
-        if state["anim"]:
-            GLib.source_remove(state["anim"])
+    def redraw(*rects):
+        """Repaints only the given key rectangles (with the highlight's margin)."""
+        m = geometry().unit_h * 0.12 + 1
+        for x, y, w, h in rects:
+            area.queue_draw_area(int(x - m), int(y - m), int(w + 2 * m) + 2, int(h + 2 * m) + 2)
 
-        def frame():
-            t = min(1.0, (time.monotonic() - start) / 0.09)
-            e = 1 - (1 - t) ** 3
-            state["ring"] = None if t >= 1 else tuple(a + (b - a) * e for a, b in zip(old, target))
-            area.queue_draw()
-            if t >= 1:
-                state["anim"] = None
-            return t < 1
-        state["anim"] = GLib.timeout_add(12, frame)
+    def tick(_, clock):   # once per screen refresh
+        rest = geometry().rect(board.focus)
+        before, state["ring"] = state["ring"], motion.at(clock.get_frame_time() / 1e6)
+        redraw(before or rest, state["ring"] or rest)
+        if state["ring"] is None:
+            state["tick"] = 0
+            return False
+        return True
+
+    def move(direction):
+        geo, was = geometry(), board.focus
+        old = state["ring"] or geo.rect(was)
+        board.move(direction)
+        now = board.focus
+        if abs(now.row - was.row) > 1 or (now.row == was.row and abs(now.col - was.col) > 1):
+            motion.stop()     # wrapped round the edge: jump, do not fly across the board
+            motion.last = time.monotonic()
+            state["ring"] = None
+        else:
+            motion.go(old, geo.rect(now), time.monotonic())
+            state["ring"] = old
+        redraw(old, geo.rect(was), geo.rect(now))
+        if state["ring"] and not state["tick"]:
+            state["tick"] = area.add_tick_callback(tick)
 
     def hide():
         state["visible"] = False
@@ -282,14 +343,18 @@ def run(call):
         win.show_all()
 
     def press(key):
+        mods = dict(board.mods)
         result = board.press(key)
         state["pressed"] = key
-        area.queue_draw()
+        if board.mods != mods:
+            area.queue_draw()
+        else:
+            redraw(state["ring"] or geometry().rect(key))
 
         def release():
             if state["pressed"] is key:
                 state["pressed"] = None
-                area.queue_draw()
+                redraw(state["ring"] or geometry().rect(key))
             return False
         GLib.timeout_add(110, release)
         if result == "hide":
@@ -311,18 +376,27 @@ def run(call):
             if board.focus.code in REPEATABLE:
                 press(board.focus)
         else:
-            old = state["ring"] or geometry().rect(board.focus)
-            board.move(name)
-            slide(old)
+            move(name)
         return False
 
     def on_draw(_, cr):
-        draw(cr, area.get_allocated_width(), area.get_allocated_height(), board, state["ring"], state["pressed"])
+        w, h = area.get_allocated_width(), area.get_allocated_height()
+        key = (w, h, area.get_scale_factor(), tuple(sorted(board.mods.items())))
+        if state["cached"] != key:
+            state["cache"] = area.get_window().create_similar_surface(cairo.CONTENT_COLOR, w, h)
+            draw_keys(cairo.Context(state["cache"]), w, h, board)
+            state["cached"] = key
+        cr.set_source_surface(state["cache"], 0, 0)
+        cr.paint()
+        draw_focus(cr, w, h, board, state["ring"], state["pressed"])
 
     def on_click(_, ev):
         if ev.type == Gdk.EventType.BUTTON_PRESS and ev.button == 1:
             k = geometry().hit(board.rows, ev.x, ev.y)
             if k:
+                redraw(state["ring"] or geometry().rect(board.focus), geometry().rect(k))
+                motion.stop()
+                state["ring"] = None
                 board.move_to(k)
                 press(k)
         return True

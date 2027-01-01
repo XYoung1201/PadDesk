@@ -5,7 +5,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from paddesk import keys  # noqa: E402
-from paddesk.osk import ALT, CTRL, SHIFT, UNITS, Board, Geometry  # noqa: E402
+from paddesk.osk import ALT, CTRL, SHIFT, UNITS, Board, Geometry, Motion  # noqa: E402
 
 
 class BoardTests(unittest.TestCase):
@@ -63,6 +63,19 @@ class BoardTests(unittest.TestCase):
                 self.assertTrue(0 <= x and x + kw <= w and 0 <= y and y + kh <= h)
                 self.assertIs(g.hit(self.b.rows, x + kw / 2, y + kh / 2), k)
             self.assertIsNone(g.hit(self.b.rows, 0, 0))
+
+    def test_held_motion_is_continuous(self):
+        m, x, seen = Motion(), 0.0, []
+        for step in range(8):                       # one key of 100 px every 75 ms
+            m.go((x, 0, 90, 70), (100.0 * (step + 1), 0, 90, 70), step * 0.075)
+            for i in range(1, 6):                   # five 15 ms frames until the next step
+                r = m.at(step * 0.075 + i * 0.015)
+                x = r[0] if r else 100.0 * (step + 1)
+                seen.append(x)
+        moves = [b - a for a, b in zip(seen[10:], seen[11:])]
+        self.assertGreater(min(moves), 10)          # never stands still between steps
+        self.assertLess(max(moves), 30)
+        self.assertIsNone(m.at(5))
 
 
 if __name__ == "__main__":

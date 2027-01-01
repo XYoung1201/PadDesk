@@ -12,7 +12,7 @@ from . import keys
 from .model import STEP_TARGETS, dpad_direction
 
 NAV_KEYS = {103: "up", 108: "down", 105: "left", 106: "right", 57: "select"}
-REPEAT_DELAY, REPEAT_INTERVAL = 0.38, 0.09
+REPEAT_DELAY, REPEAT_INTERVAL = 0.28, 0.075
 ALIVE = 4.0   # seconds without a poll after which the keyboard counts as gone
 
 
