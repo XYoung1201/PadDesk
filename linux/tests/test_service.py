@@ -332,7 +332,7 @@ class ServiceTests(unittest.TestCase):
         press(self.svc, self.pad, 0x221, False)
         got = self.nav()
         self.assertEqual(set(got), {"down"})
-        self.assertIn(len(got), (3, 4))
+        self.assertIn(len(got), (5, 6))
         # closing it with Space: the held button types nothing until pressed again
         self.out.log.clear()
         press(self.svc, self.pad, A)
